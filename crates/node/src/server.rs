@@ -6,7 +6,7 @@
 //! | route | does |
 //! |---|---|
 //! | `POST /v1/call` | a [`Call`]: puts a command in the log and answers with the engine's `Reply` |
-//! | `POST /v1/query` | a `Query`, linearizable, answered with a `QueryReply` |
+//! | `POST /v1/query` | a `Query`, linearizable, answered with a `QueryReply`. A long list of runs ends early: ask for the rest with `before` |
 //! | `GET /v1/status` | this node's own [`Status`], whether or not it leads. With `?digest=true` also a digest of its state, which takes time |
 //! | `GET /v1/live` | the whole cluster as a stream of `View`s |
 //! | `POST /v1/refuse` | a list of nodes: this one throws away all frames from and to them, until the next list |
@@ -21,14 +21,14 @@ use crate::peer::{self, Peers, Refused};
 use crate::storage::{self, Folded, Storage};
 use crate::{live, Result};
 use axum::extract::{Query as Params, State};
-use axum::http::header::{LOCATION, RETRY_AFTER};
+use axum::http::header::{CONTENT_TYPE, LOCATION, RETRY_AFTER};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::FutureExt;
 use kintsugi_core::engine::{
-    ClientId, Command, Engine, Envelope, HostClock, Millis, Query, QueryReply, Reply, Stats, WorkerId,
+    ClientId, Command, Engine, Envelope, Found, HostClock, Millis, Query, Reply, Stats, WorkerId,
 };
 use kintsugi_core::mutants::Mutants;
 use kintsugi_core::raft::{Config, Entry, Index, Msg, NodeId, NotLeader, Payload, Raft, Role, Snapshot, Term};
@@ -62,6 +62,13 @@ const MAX_WAIT: Duration = Duration::from_secs(30);
 /// write its state.
 const LOG_BYTES: u64 = 64 << 20;
 const FORGET_WORKER: Duration = Duration::from_secs(600);
+/// A list of runs ends with the one that makes it this long. A single run is always sent whole.
+const PAGE_BYTES: usize = 8 << 20;
+/// And it never has more runs than this.
+const PAGE_RUNS: u32 = 1000;
+/// Answers to queries that are turned into JSON at the same time. More than one, so that a small one need not wait for
+/// a large one, and no more, so that they leave some of the machine to Raft.
+const ANSWERS: usize = 2;
 
 pub struct Options {
     pub cluster: Cluster,
@@ -109,7 +116,8 @@ type Answer<T> = Result<T, NotLeader>;
 
 enum Input {
     Call(Call, oneshot::Sender<Answer<Reply>>),
-    Query(Query, oneshot::Sender<Answer<QueryReply>>),
+    /// The answer shares its runs with the engine. To copy them or to print them would take too long here.
+    Query(Query, oneshot::Sender<Answer<Found>>),
     Status(oneshot::Sender<Status>),
     /// With a copy of the state, for the caller to make a digest of. Here everybody else would have to wait for that.
     Fingerprint(oneshot::Sender<(Status, Engine)>),
@@ -159,7 +167,7 @@ struct Core {
     pending: BTreeMap<Index, Pending>,
     idle: Vec<Idle>,
     /// Reads by the number under which Raft knows them.
-    reads: HashMap<u64, (Query, oneshot::Sender<Answer<QueryReply>>)>,
+    reads: HashMap<u64, (Query, oneshot::Sender<Answer<Found>>)>,
     last_read: u64,
     /// Confirmed reads that wait for the engine to get to this index.
     confirmed: Vec<(u64, Index)>,
@@ -325,7 +333,7 @@ impl Core {
         let applied = self.raft.applied();
         for (ctx, _) in self.confirmed.extract_if(.., |(_, index)| *index <= applied) {
             if let Some((query, reply)) = self.reads.remove(&ctx) {
-                let _ = reply.send(Ok(self.engine.query(&query)));
+                let _ = reply.send(Ok(self.engine.look_up(&query)));
             }
         }
     }
@@ -444,8 +452,8 @@ fn wanted(cmd: &Command) -> Option<&[String]> {
 }
 
 fn stats(engine: &Engine) -> Stats {
-    match engine.query(&Query::Stats) {
-        QueryReply::Stats(stats) => stats,
+    match engine.look_up(&Query::Stats) {
+        Found::Stats(stats) => stats,
         _ => unreachable!("asked for stats"),
     }
 }
@@ -573,13 +581,16 @@ struct Front {
     refused: Refused,
     /// One digest at a time: each needs a copy of the state and a processor.
     digests: Arc<Semaphore>,
+    /// See [`ANSWERS`].
+    answers: Arc<Semaphore>,
 }
 
 type Shared = State<Arc<Front>>;
 
 fn router(cluster: Cluster, id: NodeId, token: String, core: mpsc::Sender<Input>, refused: Refused) -> Router {
     let live = live::router(&cluster, &token, None, Arc::default(), None);
-    let front = Arc::new(Front { cluster, id, core, refused, digests: Arc::new(Semaphore::new(1)) });
+    let (digests, answers) = (Arc::new(Semaphore::new(1)), Arc::new(Semaphore::new(ANSWERS)));
+    let front = Arc::new(Front { cluster, id, core, refused, digests, answers });
     let router = Router::new()
         .route("/v1/call", post(call))
         .route("/v1/query", post(query))
@@ -595,11 +606,39 @@ async fn call(State(front): Shared, Json(call): Json<Call>) -> Response {
         return error(StatusCode::UNPROCESSABLE_ENTITY, "client and seq start at 1");
     }
     let wait = Duration::from_millis(call.wait_ms).min(MAX_WAIT);
-    front.ask("/v1/call", wait + PATIENCE, |reply| Input::Call(call, reply)).await
+    match front.ask("/v1/call", wait + PATIENCE, |reply| Input::Call(call, reply)).await {
+        // With the whole journal of the run.
+        Ok(reply @ Reply::Assigned(Some(_))) => block_in_place(|| Json(reply).into_response()),
+        Ok(reply) => Json(reply).into_response(),
+        Err(refusal) => refusal,
+    }
 }
 
-async fn query(State(front): Shared, Json(query): Json<Query>) -> Response {
-    front.ask("/v1/query", PATIENCE, |reply| Input::Query(query, reply)).await
+async fn query(State(front): Shared, Json(mut query): Json<Query>) -> Response {
+    if let Query::Runs { limit, .. } = &mut query {
+        *limit = (*limit).min(PAGE_RUNS);
+    }
+    match front.ask("/v1/query", PATIENCE, |reply| Input::Query(query, reply)).await {
+        Ok(found) => front.print(found).await,
+        Err(refusal) => refusal,
+    }
+}
+
+/// The JSON of a `QueryReply`. A list of runs ends when it is long enough.
+fn print(found: &Found) -> serde_json::Result<Vec<u8>> {
+    let Found::Runs(runs) = found else { return serde_json::to_vec(found) };
+    let mut json = br#"{"Runs":["#.to_vec();
+    for (n, run) in runs.iter().enumerate() {
+        if json.len() >= PAGE_BYTES {
+            break;
+        }
+        if n > 0 {
+            json.push(b',');
+        }
+        serde_json::to_writer(&mut json, run)?;
+    }
+    json.extend(b"]}");
+    Ok(json)
 }
 
 #[derive(Deserialize)]
@@ -645,20 +684,35 @@ impl Front {
         hashed.await.ok()
     }
 
-    async fn ask<T: Serialize>(
+    /// On another thread, since there may be much to print.
+    async fn print(&self, found: Found) -> Response {
+        let turn = timeout(PATIENCE, self.answers.clone().acquire_owned()).await;
+        let Ok(Ok(turn)) = turn else { return later("too many ask at once; ask again") };
+        let printed = spawn_blocking(move || {
+            let _turn = turn; // also if the caller leaves meanwhile
+            print(&found)
+        });
+        match printed.await {
+            Ok(Ok(json)) => ([(CONTENT_TYPE, "application/json")], json).into_response(),
+            _ => error(StatusCode::INTERNAL_SERVER_ERROR, "the answer cannot be written as JSON"),
+        }
+    }
+
+    /// What the core answers, or what to tell the caller if it does not.
+    async fn ask<T>(
         &self,
         path: &str,
         patience: Duration,
         input: impl FnOnce(oneshot::Sender<Answer<T>>) -> Input,
-    ) -> Response {
+    ) -> Result<T, Response> {
         let (tx, rx) = oneshot::channel();
         let answer = timeout(patience, async { self.core.send(input(tx)).await.ok().and(rx.await.ok()) }).await;
         let leader = match answer {
-            Ok(Some(Ok(value))) => return Json(value).into_response(),
+            Ok(Some(Ok(value))) => return Ok(value),
             Ok(Some(Err(NotLeader { leader }))) => leader.filter(|l| *l != self.id),
             _ => None,
         };
-        match leader.and_then(|id| self.cluster.member(id).ok()) {
+        Err(match leader.and_then(|id| self.cluster.member(id).ok()) {
             Some(m) => {
                 let mut to = error(StatusCode::TEMPORARY_REDIRECT, "another node leads");
                 if let Ok(url) = format!("http://{}{path}", m.http).parse() {
@@ -666,19 +720,49 @@ impl Front {
                 }
                 to
             }
-            None => {
-                let mut later = error(StatusCode::SERVICE_UNAVAILABLE, "no leader, or no answer in time; ask again");
-                later.headers_mut().insert(RETRY_AFTER, 1.into());
-                later
-            }
-        }
+            None => later("no leader, or no answer in time; ask again"),
+        })
     }
+}
+
+fn later(why: &str) -> Response {
+    let mut later = error(StatusCode::SERVICE_UNAVAILABLE, why);
+    later.headers_mut().insert(RETRY_AFTER, 1.into());
+    later
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kintsugi_core::engine::{QueryReply, Run};
     use std::thread;
+
+    /// What a node prints is what its clients read, and long lists come in parts of which none is empty.
+    #[test]
+    fn a_long_list_ends_early_and_goes_on_where_it_ended() {
+        let mut engine = Engine::default();
+        let submit = |n: usize, size| {
+            let input = "x".repeat(size);
+            Command::Submit { key: n.to_string(), agent: "a".into(), input, token_budget: 1 }
+        };
+        // The newest is longer than a part by itself, and the last two fit into one.
+        for (n, size) in [100, PAGE_BYTES / 2, PAGE_BYTES / 2, PAGE_BYTES / 2, PAGE_BYTES * 2].into_iter().enumerate() {
+            engine.apply(&Envelope { client: 0, seq: 0, now: 1, cmd: submit(n, size) });
+        }
+        let read = |query: &Query| serde_json::from_slice(&print(&engine.look_up(query)).unwrap()).unwrap();
+        let (mut parts, mut before) = (Vec::new(), None);
+        loop {
+            let QueryReply::Runs(runs) = read(&Query::Runs { limit: 9, before }) else { panic!("not a list") };
+            let Some(last) = runs.last() else { break };
+            before = Some(last.id);
+            parts.push(runs);
+        }
+        assert_eq!(parts.iter().map(Vec::len).collect::<Vec<_>>(), [1, 2, 2]);
+        assert!(parts.iter().flatten().eq(engine.runs().collect::<Vec<&Run>>().into_iter().rev()));
+        for query in [Query::Run(1), Query::Run(9), Query::RunByKey("0".into()), Query::Stats] {
+            assert_eq!(read(&query), engine.query(&query));
+        }
+    }
 
     /// Whoever is killed while it writes this, or reads it meanwhile, must not lose the count.
     #[test]

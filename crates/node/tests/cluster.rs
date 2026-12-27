@@ -390,6 +390,47 @@ fn a_node_keeps_its_locks_for_as_long_as_it_can_write() {
     }
 }
 
+/// A list of all runs can be larger than what fits between two heartbeats, and the leader is asked for several at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_leader_goes_on_while_it_lists_large_runs() {
+    let mut nodes = Nodes::with_much_state("listing", 100);
+    nodes.run(1, &[]);
+    nodes.leader().await;
+    let mut client = nodes.client();
+    let (mut waits, mut lists) = (Vec::new(), Vec::new());
+    for _ in 0..3 {
+        let list = |mut client: Client| async move { client.runs(2000).await };
+        let four: Vec<_> = (0..4).map(|_| tokio::spawn(list(nodes.client()))).collect();
+        let mut longest = Duration::ZERO;
+        while !four.iter().all(|l| l.is_finished()) {
+            let begun = Instant::now();
+            client.status(1, Duration::from_secs(10)).await.unwrap();
+            longest = longest.max(begun.elapsed());
+        }
+        waits.push(longest);
+        lists.extend(four);
+    }
+    // The machine may be busy or slow, so the measure is what it needs now to copy as much once.
+    let much = vec!["x".repeat(1_000_000); 100];
+    let begun = Instant::now();
+    assert_eq!(std::hint::black_box(much.clone()).len(), 100);
+    let copy = begun.elapsed();
+    waits.sort();
+    assert!(waits[1] < copy * 2, "four lists at once held up others for {waits:?}, and one copy takes {copy:?}");
+    for list in lists {
+        let ids: Vec<_> = list.await.unwrap().unwrap().iter().map(|run| run.id).collect();
+        assert!(ids.iter().copied().eq((1..=100).rev()), "newest first, and each of them once: {ids:?}");
+    }
+
+    // No answer is much larger than a page, whatever was asked for.
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let ask =
+        http.post(nodes.url(1, "/v1/query")).bearer_auth(&nodes.token).json(&json!({ "Runs": { "limit": 2000 } }));
+    let page = ask.send().await.unwrap().bytes().await.unwrap();
+    assert!(page.len() < 10_000_000, "{} bytes in one answer", page.len());
+    assert_eq!(client.runs(12).await.unwrap().last().unwrap().id, 89);
+}
+
 /// The answer to a poll got lost, and the worker asks again while the leader still has it waiting for work.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_repeated_poll_gets_the_run_that_the_first_one_got() {

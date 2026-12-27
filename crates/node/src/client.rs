@@ -132,11 +132,25 @@ impl Client {
         self.one_run(&Query::RunByKey(key.to_owned())).await
     }
 
-    /// Newest first.
+    /// Newest first. A node sends a long list in parts. Then the later runs in it are as they were a moment after the
+    /// first ones.
     pub async fn runs(&mut self, limit: u32) -> Result<Vec<Run>> {
-        match self.query(&Query::Runs { limit }).await? {
-            QueryReply::Runs(runs) => Ok(runs),
-            other => Err(unexpected(other)),
+        let mut runs: Vec<Run> = Vec::new();
+        loop {
+            let left = limit.saturating_sub(runs.len() as u32);
+            let before = runs.last().map(|run| run.id);
+            if left == 0 || before == Some(1) {
+                return Ok(runs);
+            }
+            let QueryReply::Runs(mut part) = self.query(&Query::Runs { limit: left, before }).await? else {
+                return Err(Error::Refused("it did not answer with a list of runs".into()));
+            };
+            // A node of an earlier version does not know `before`, and has sent all there is the first time.
+            part.retain(|run| before.is_none_or(|before| run.id < before));
+            if part.is_empty() {
+                return Ok(runs);
+            }
+            runs.extend(part);
         }
     }
 

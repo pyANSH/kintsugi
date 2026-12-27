@@ -160,8 +160,12 @@ pub struct Run {
 pub enum Query {
     Run(RunId),
     RunByKey(String),
-    /// Newest first.
-    Runs { limit: u32 },
+    /// Newest first. With `before` only those with a lower id, so that a long list can be had in parts.
+    Runs {
+        limit: u32,
+        #[serde(default)]
+        before: Option<RunId>,
+    },
     Stats,
 }
 

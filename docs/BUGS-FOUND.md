@@ -100,6 +100,13 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
   votes came too late, again and again. The digest is now made only for those who ask for it, on another thread.
   Snapshots are written there too. [`a_large_log_is_folded_early_and_a_large_state_holds_nobody_up`,
   `the_log_goes_on_while_a_snapshot_is_written`]
+- **A list of large runs could cost a leader its place.** A question about runs was answered with a copy of them, made
+  on the one task that also runs Raft. With 400 runs of 700 KB, four `kin runs --limit 2000` at once kept that task busy
+  for up to 0.7 s, and the followers elected another leader. The answer now shares the runs with the state, and two more
+  threads turn it into JSON. A list also ends after 8 MiB, and the client asks for the rest. Now the leader stays, also
+  with twelve lists at once, and its own status never took longer than 31 ms.
+  [`a_leader_goes_on_while_it_lists_large_runs`, `a_long_list_ends_early_and_goes_on_where_it_ended`,
+  `what_was_found_shares_the_runs_and_stays_as_it_was`]
 - **Two nodes could write in one folder.** A node that was told to stop gave up its pid file and the lock of its folder,
   and only then waited for the thread that still wrote a snapshot. With a slow disk or a large state, `kin up` started
   the next node meanwhile. Both used the same temporary file, and the new node ended when the old one took it away. Now

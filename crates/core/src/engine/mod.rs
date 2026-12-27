@@ -54,7 +54,7 @@ mod types;
 pub use clock::HostClock;
 pub use sessions::{RETAINED_SESSIONS, SESSION_IDLE_MS};
 pub use steps::resolve_signal;
-pub use table::{KEY_MEMORY_MS, RETAINED_KEYS, RETAINED_RUNS};
+pub use table::{SharedRun, KEY_MEMORY_MS, RETAINED_KEYS, RETAINED_RUNS};
 pub use types::*;
 
 use crate::mutants::{Mutant, Mutants};
@@ -71,6 +71,14 @@ pub struct Engine {
     table: Table,
     /// Lifetime counters. The number of runs in each open state is counted when asked for.
     totals: Stats,
+}
+
+/// What the engine found for a [`Query`]. As JSON it is the same as the [`QueryReply`].
+#[derive(Clone, Debug, Serialize)]
+pub enum Found {
+    Run(Option<SharedRun>),
+    Runs(Vec<SharedRun>),
+    Stats(Stats),
 }
 
 /// `Err` is a refusal. Both sides are replies; the split only lets checks use `?`.
@@ -141,16 +149,24 @@ impl Engine {
     }
 
     pub fn query(&self, q: &Query) -> QueryReply {
+        let copy = |run: SharedRun| Run::clone(&run);
+        match self.look_up(q) {
+            Found::Run(run) => QueryReply::Run(run.map(copy).map(Box::new)),
+            Found::Runs(runs) => QueryReply::Runs(runs.into_iter().map(copy).collect()),
+            Found::Stats(stats) => QueryReply::Stats(stats),
+        }
+    }
+
+    /// The answer of [`Engine::query`] without a copy of any run, so this is quick however large the runs are. It
+    /// stays what it is while the engine goes on, and can be sent to another thread.
+    pub fn look_up(&self, q: &Query) -> Found {
         match q {
-            Query::Run(id) => QueryReply::Run(self.run(*id).cloned().map(Box::new)),
-            Query::RunByKey(key) => {
-                let run = self.table.by_key(key).and_then(|id| self.run(id));
-                QueryReply::Run(run.cloned().map(Box::new))
+            Query::Run(id) => Found::Run(self.table.share(*id)),
+            Query::RunByKey(key) => Found::Run(self.table.by_key(key).and_then(|id| self.table.share(id))),
+            Query::Runs { limit, before } => {
+                Found::Runs(self.table.share_newest(*before).take(*limit as usize).collect())
             }
-            Query::Runs { limit } => {
-                QueryReply::Runs(self.table.runs().rev().take(*limit as usize).cloned().collect())
-            }
-            Query::Stats => QueryReply::Stats(self.stats()),
+            Query::Stats => Found::Stats(self.stats()),
         }
     }
 

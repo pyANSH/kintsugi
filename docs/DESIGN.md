@@ -162,7 +162,10 @@ by server-sent events.
 - `kin up` remembers how many workers there are and who answers their model steps. A plain `kin up` brings back what was
   there. Told something else, it replaces the workers that run.
 - One task per node owns Raft and the engine, so nothing slow may run there. Snapshots and digests are made from a copy of
-  the state on another thread; the copy shares all runs that do not change.
+  the state on another thread; the copy shares all runs that do not change. The answer to a query shares its runs in the
+  same way. That task takes them once the read is confirmed, and at most two other threads turn answers into JSON.
+- A list of runs ends after 8 MiB or 1,000 runs, and the client asks for the rest. Each part is linearizable, but the
+  later parts show a later moment. A single run is always sent whole.
 - A node that is told to stop ends without waiting for a snapshot that it is writing. Its pid file and the lock of its
   folder are held until none of its threads can write any more. `kin down` kills a process that has not ended after 5 s.
 - A snapshot is due after 10,000 entries, or after 64 MiB of log, or if half of the last snapshot is more than that, after

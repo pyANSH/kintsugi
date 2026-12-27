@@ -206,8 +206,30 @@ fn polls_hand_out_the_oldest_ready_run_and_queries_list_the_newest() {
     let mut l = lab();
     let ids: Vec<_> = ["a", "b", "c"].iter().map(|k| l.submit(k, 1)).collect();
     assert_eq!((1..=3).map(|w| l.poll(w).unwrap().run).collect::<Vec<_>>(), ids);
-    let QueryReply::Runs(newest) = l.engine.query(&Query::Runs { limit: 2 }) else { panic!() };
-    assert_eq!(newest.iter().map(|r| r.id).collect::<Vec<_>>(), [ids[2], ids[1]]);
+    let list = |limit, before| {
+        let QueryReply::Runs(runs) = l.engine.query(&Query::Runs { limit, before }) else { panic!() };
+        runs.iter().map(|r| r.id).collect::<Vec<_>>()
+    };
+    assert_eq!(list(2, None), [ids[2], ids[1]]);
+    assert_eq!(list(2, Some(ids[1])), [ids[0]]);
+    assert_eq!(list(2, Some(ids[0])), []);
+}
+
+/// A host turns it into an answer on another thread, while the engine goes on.
+#[test]
+fn what_was_found_shares_the_runs_and_stays_as_it_was() {
+    let mut l = lab();
+    let id = l.submit("a", 1);
+    let queries = [Query::Run(id), Query::RunByKey("a".into()), Query::Runs { limit: 9, before: None }, Query::Stats];
+    let found = queries.each_ref().map(|q| l.engine.look_up(q));
+    // `Found` is written like the reply, whatever the format.
+    let answers = |l: &Lab| queries.each_ref().map(|q| postcard::to_allocvec(&l.engine.query(q)).unwrap());
+    let then = answers(&l);
+    let Found::Run(Some(run)) = &found[0] else { panic!() };
+    assert!(std::ptr::eq(&**run, l.engine.run(id).unwrap()), "it is a copy");
+    l.poll(1).unwrap();
+    assert_eq!(found.each_ref().map(|f| postcard::to_allocvec(f).unwrap()), then);
+    assert_ne!(answers(&l), then);
 }
 
 #[test]

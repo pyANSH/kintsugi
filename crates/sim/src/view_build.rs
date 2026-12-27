@@ -24,7 +24,8 @@ impl World {
     pub fn view(&self) -> View {
         let engine = self.latest_engine();
         let QueryReply::Stats(stats) = engine.query(&Query::Stats) else { unreachable!("asked for stats") };
-        let QueryReply::Runs(runs) = engine.query(&Query::Runs { limit: RUNS }) else { unreachable!("asked for runs") };
+        let newest = Query::Runs { limit: RUNS, before: None };
+        let QueryReply::Runs(runs) = engine.query(&newest) else { unreachable!("asked for runs") };
         // Deadlines are the leader's business.
         let judge = self.leader().and_then(|id| self.nodes.iter().find(|n| n.id == id));
         let judge = judge.or_else(|| self.nodes.iter().find(|n| n.live.is_some()));

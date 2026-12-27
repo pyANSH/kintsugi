@@ -1,7 +1,8 @@
 //! All runs, and the indexes that keep every command cheap however many runs there are.
 use super::types::{Millis, Run, RunId, RunStatus, WorkerId};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Deref;
 use std::sync::Arc;
 
 /// Closed submissions kept for inspection, and as many closed sub-agents. The two do not compete, so a wide
@@ -26,6 +27,24 @@ struct Slot {
     open_children: u64,
     /// The last worker lost the run without letting go of it.
     abandoned: bool,
+}
+
+/// A run as it was when somebody asked for it. The engine goes on with a copy if it has to change it.
+#[derive(Clone, Debug)]
+pub struct SharedRun(Arc<Slot>);
+
+impl Deref for SharedRun {
+    type Target = Run;
+
+    fn deref(&self) -> &Run {
+        &self.0.run
+    }
+}
+
+impl Serialize for SharedRun {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        self.0.run.serialize(to)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -58,6 +77,15 @@ impl Table {
         self.slots.get(&id).map(|s| &s.run)
     }
 
+    pub fn share(&self, id: RunId) -> Option<SharedRun> {
+        self.slots.get(&id).cloned().map(SharedRun)
+    }
+
+    /// Newest first, and only those with a lower id if there is one.
+    pub fn share_newest(&self, before: Option<RunId>) -> impl Iterator<Item = SharedRun> + '_ {
+        self.slots.range(..before.unwrap_or(RunId::MAX)).rev().map(|(_, slot)| SharedRun(slot.clone()))
+    }
+
     /// For everything but `status`, which has indexes to keep: see `wake`, `lease`, `wait`, `pause`, `close`.
     pub fn get_mut(&mut self, id: RunId) -> Option<&mut Run> {
         self.slot(id).map(|s| &mut s.run)
@@ -67,7 +95,7 @@ impl Table {
         self.slots.get_mut(&id).map(Arc::make_mut)
     }
 
-    pub fn runs(&self) -> impl DoubleEndedIterator<Item = &Run> {
+    pub fn runs(&self) -> impl Iterator<Item = &Run> {
         self.slots.values().map(|s| &s.run)
     }
 
