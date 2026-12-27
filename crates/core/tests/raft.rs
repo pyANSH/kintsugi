@@ -716,6 +716,46 @@ fn a_vote_goes_only_to_a_log_that_is_as_new() {
     }
 }
 
+/// Node 1 votes for node 0 in term 1, and its answer is slow. Node 0 stands again in term 2, which node 2 wins with the
+/// vote of node 1. Then the old answer arrives.
+#[test]
+fn a_late_vote_does_not_count_in_a_later_term() {
+    let mut c = Cluster::new(3);
+    let stand = |c: &mut Cluster, node: usize, term: Term| {
+        for _ in 0..4 * ELECTION {
+            if c.raft(node).term() == term {
+                return;
+            }
+            c.tick(node);
+            c.settle();
+        }
+        panic!("node {node} never got to term {term}");
+    };
+    let voted = Rc::new(Cell::new(None));
+    let slow = voted.clone();
+    c.lose(move |from, to, msg| {
+        if (from, to) == (1, 0) && matches!(msg, Msg::VoteResp { .. }) {
+            slow.set(Some(msg.clone()));
+        }
+        matches!(msg, Msg::VoteResp { .. })
+    });
+    stand(&mut c, 0, 1);
+    let late = voted.take().unwrap();
+    assert_eq!(late, Msg::VoteResp { term: 1, granted: true });
+    // The others still say that node 0 could win, but its next request for votes does not get through.
+    c.lose(|from, _, msg| from == 0 && matches!(msg, Msg::Vote { .. }));
+    stand(&mut c, 0, 2);
+    c.split(&[0]);
+    stand(&mut c, 2, 2);
+    assert!(c.is_leader(2));
+
+    c.heal();
+    c.raft_mut(0).step(1, late);
+    c.watch(0);
+    assert_eq!((c.raft(0).role(), c.raft(0).term()), (Role::Candidate, 2));
+    c.assert_safe();
+}
+
 // ---------------------------------------------------------------- replication
 
 /// Figure 8 of the Raft paper: an entry of an old term reaches a majority and is overwritten all the same.

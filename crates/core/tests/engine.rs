@@ -781,6 +781,27 @@ fn signals_early_twice_and_too_late() {
 }
 
 #[test]
+fn a_signal_of_another_name_is_no_approval() {
+    let mut l = lab();
+    let id = l.submit("k", 1);
+    let early = ["note", "approve ", "Approve", "", "signal:approve"];
+    early.iter().for_each(|name| assert_eq!(l.signal(id, name, "yes"), Reply::Ok));
+    let w = l.lease();
+    assert_eq!(l.await_signal(w, 0, "approve", None), Reply::Parked);
+    // While it waits, too. Each is kept under its own name.
+    for name in ["note", "budget", "signal:approve"] {
+        assert_eq!(l.signal(id, name, "yes"), Reply::Ok);
+        assert_eq!(l.run(id).status, RunStatus::Waiting, "{name}");
+        assert!(matches!(l.step(id, 0).state, StepState::AwaitingSignal { .. }), "{name}");
+    }
+    assert_eq!(l.run(id).mailbox["note"], ["yes", "yes"]);
+    assert_eq!(l.signal(id, "approve", "no"), Reply::Ok);
+    assert_eq!(l.step(id, 0).state, StepState::Done(Ok("no".into())));
+    let kept = ["", "Approve", "approve ", "budget", "note", "signal:approve"];
+    assert_eq!(l.run(id).mailbox.keys().collect::<Vec<_>>(), kept);
+}
+
+#[test]
 fn a_signal_races_a_timeout() {
     for (at, want) in [(99, Ok("yes")), (100, Err("timeout"))] {
         let mut l = lab();
