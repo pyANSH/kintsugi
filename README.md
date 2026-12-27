@@ -204,6 +204,7 @@ cargo run --release -p kintsugi-node --features mutants -- hunt --mutant BlindRe
 - **Tested** only on Linux on x86-64, with Rust 1.99 and 1.100, Node.js 24 and Claude Code 2.1.355. Older versions may
   work, and so may macOS, but nobody has tried. Windows does not work.
 - **Young.** This is version 0.1. The format of the files may still change without a migration, so finish your open jobs
-  before you update. Do not give it money or mails that you cannot afford to check.
+  before you update. All parts of a cluster must have the same version: run `kin down` before an update and `kin up`
+  after it. Do not give it money or mails that you cannot afford to check.
 - **Licence:** MIT, see [LICENSE](LICENSE). The two fonts in the page have the SIL Open Font License, see
   [web/src/fonts/OFL.txt](web/src/fonts/OFL.txt).

@@ -30,8 +30,9 @@ pub struct Cluster {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Member {
     pub id: NodeId,
-    /// `host:port` for the other nodes. They are not authenticated beyond the cluster id, and whoever knows that can
-    /// rewrite the log. So a node wants to be told that it may open this port to other machines.
+    /// `host:port` for the other nodes. They prove that they know the token, but nothing is encrypted, and whoever
+    /// can change what is on the network can rewrite the log. So a node wants to be told that it may open this port to
+    /// other machines.
     pub peer: String,
     /// `host:port` for everybody else.
     pub http: String,

@@ -151,6 +151,10 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
 - **`kin up` promised too much and gave up too late.** It called a start a success although the ledger had refused its
   file, and it kept ports for good on which nobody may listen.
   [`a_ledger_that_refuses_its_file_is_not_called_a_success`, `ports_that_can_never_work_are_not_kept`]
+- **`kin up` said that a node which runs does not come up.** A node of another version of `kin`, or with another token,
+  turns `kin up` away. It waited 20 s for that node and then quoted its last words, which were fine. It now says at once
+  what is wrong, and that `kin down` and then `kin up` help after an update.
+  [`a_cluster_that_turns_kin_up_away_is_told_apart_from_one_that_is_down`]
 - **Commands left people guessing.** `kin submit --wait` said nothing about a paused run and took an outage for a
   failure. `kin show 2` never mentioned that another run had the key `2`. `kin runs | head` panicked.
   [`a_submission_that_waits_says_what_for_and_outlasts_an_outage`, `a_key_that_looks_like_an_id_is_told_apart`,

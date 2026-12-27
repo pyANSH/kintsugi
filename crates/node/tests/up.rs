@@ -178,6 +178,21 @@ fn workers_come_back_as_they_were_and_change_when_told() {
     assert_eq!(place.alive(), 3);
 }
 
+/// The nodes of another version of `kin` turn us away as well, and only the end of them helps.
+#[test]
+fn a_cluster_that_turns_kin_up_away_is_told_apart_from_one_that_is_down() {
+    let place = Place::up("turned-away", 1, 0);
+    fs::write(place.0.token(), "another").unwrap();
+    let began = Instant::now();
+    let (fine, text) = place.kin(&["up"]);
+    assert!(!fine && text.contains("node1 runs, but the cluster refuses") && text.contains("`kin down`"), "{text}");
+    assert!(began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
+    for command in ["down", "up"] {
+        let (fine, text) = place.kin(&[command]);
+        assert!(fine, "{text}");
+    }
+}
+
 #[test]
 fn a_ledger_that_refuses_its_file_is_not_called_a_success() {
     let place = Place::up("rotten", 1, 0);
@@ -196,7 +211,7 @@ fn a_ledger_that_refuses_its_file_is_not_called_a_success() {
     assert!(!fine && text.contains("ledger does not come up") && text.contains(":19999: damaged"), "{text}");
 }
 
-/// Whoever knows the id of a cluster can write into its log.
+/// Whoever knows the token can do everything, and the logs hold all that the runs say.
 #[test]
 fn files_are_for_the_owner_only() {
     let place = Place::up("private", 1, 1);

@@ -214,8 +214,8 @@ struct Node {
     /// Allow an empty data folder. For the very first start only: a node that lost its disk must not vote again
     #[arg(long)]
     init: bool,
-    /// Listen for the other nodes on an address that other machines can reach. Nothing there is encrypted, and
-    /// whoever knows the id of the cluster can write into its log: only for a network where nobody else is
+    /// Listen for the other nodes on an address that other machines can reach. Nothing there is encrypted,
+    /// and whoever can change what is on the network can write into the log: only for a network where nobody else is
     #[arg(long)]
     trusted_network: bool,
     /// Log entries between two snapshots
@@ -292,7 +292,7 @@ async fn execute(cli: Cli) -> Result<ExitCode> {
     if let Command::Up(_) | Command::Node(_) | Command::Ledger(_) | Command::Lab { .. } | Command::Torture(_) =
         cli.command
     {
-        // What they write is for the owner only: whoever knows the id of the cluster can write into its log.
+        // What they write is for the owner only: the token of the cluster, and all that its runs say.
         umask(Mode::from_bits_truncate(0o077));
     }
     match cli.command {
@@ -529,6 +529,12 @@ async fn up(home: &Home, args: Up) -> Result<()> {
         let statuses = join_all(cluster.nodes.iter().map(|n| probe.status(n.id, second)));
         let (statuses, books) = tokio::join!(statuses, ledger::answers(&cluster.ledger, &token, second));
         let nodes = cluster.nodes.iter().zip(statuses);
+        // It will not think again, so there is nothing to wait for.
+        if let Some((node, Err(e))) = nodes.clone().find(|(_, s)| matches!(s, Err(client::Error::Refused(_)))) {
+            let name = format!("node{}", node.id);
+            let why = format!("{name} runs, but {e}. After an update of kin, run `kin down` and then `kin up`");
+            return Err(why.into());
+        }
         let mut silent = nodes.filter(|(_, s)| !s.as_ref().is_ok_and(|s| s.leader.is_some()));
         let silent = silent.next().map(|(node, _)| format!("node{}", node.id));
         let silent = silent.or_else(|| (!books).then(|| "ledger".to_owned()));
