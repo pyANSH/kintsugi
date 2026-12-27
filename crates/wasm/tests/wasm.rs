@@ -2,6 +2,7 @@
 use kintsugi_wasm::Lab;
 use serde_json::{json, Value};
 use std::io::Write;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 /// Runs in node: a call on each line of the input, a reply on each line of the output.
@@ -53,10 +54,12 @@ fn wasm_and_native_agree() {
     let hunt = json!({ "call": "hunt", "mutant": "BlindRetry", "from": 1, "seeds": 60 });
     let calls: Vec<String> =
         [session("lab"), session("fast"), vec![hunt]].concat().iter().map(Value::to_string).collect();
+    // An absolute one replaces the root, as it does for `cargo`.
+    let target = Path::new(root).join(std::env::var_os("CARGO_TARGET_DIR").unwrap_or("target".into()));
     let mut node = Command::new("node")
         .args(["--input-type=module", "-e", HOST])
         .arg(format!("{root}/web/src/transport.js"))
-        .arg(format!("{root}/target/wasm32-unknown-unknown/wasm/kintsugi_wasm.wasm"))
+        .arg(target.join("wasm32-unknown-unknown/wasm/kintsugi_wasm.wasm"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()

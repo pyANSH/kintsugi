@@ -130,8 +130,8 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
   `a_reader_who_has_seen_enough_is_no_reason_to_panic`]
 - **A healthy cluster seemed to fail.** Without an input, `kin submit trip` made up a trip as the simulator does, and
   there two of ten cost more than the traveller has. Whoever followed the README killed the leader, sent a trip and read
-  "insufficient funds". The trips that `kin submit` makes up can now all be paid. The simulator keeps its mix.
-  [`a_trip_without_an_input_can_be_paid`]
+  "insufficient funds". The button of the page did the same next to a real cluster. The trips that both make up can now
+  all be paid. The simulator keeps its mix. [`a_trip_without_an_input_can_be_paid`, `a_trip_from_the_page_can_be_paid`]
 - **`kin hunt --mutant` named a next command that failed.** It said `kin replay found.json`, but the installed `kin` has
   no planted bugs and refuses such a file. It now prints the whole `cargo` command.
   [`a_planted_bug_is_caught_or_not_in_this_build`]
@@ -156,7 +156,8 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
   only newer ones, but after a jump back the numbers are lower. A jump now clears that memory. There is no test for this
   one.
 - **The page could not be built with `CARGO_TARGET_DIR` set.** `web/build.mjs` looked only into `target` and ended with
-  a stack trace. It now looks where `cargo` puts the file, and if that is missing, one line says which command makes it.
+  a stack trace. Tests that use the file were skipped or failed. All of them now look where `cargo` puts it, and if it
+  is missing, the build says in one line which command makes it.
   [`without the lab, one line says where it should be and which command makes it`]
 
 ## The simulator and its checkers

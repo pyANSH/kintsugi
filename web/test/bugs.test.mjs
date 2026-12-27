@@ -4,8 +4,9 @@ import { existsSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { BUGS } from '../src/bugs.js';
 import { caller } from '../src/transport.js';
+import { built } from '../wasm.mjs';
 
-const wasm = process.env.LAB_WASM ?? new URL('../../target/wasm32-unknown-unknown/wasm/kintsugi_wasm.wasm', import.meta.url);
+const wasm = process.env.LAB_WASM ?? built;
 const SECOND = 1e6, BEAT = 45_000, SEEDS = Number(process.env.SEEDS ?? 6);
 
 for (const bug of BUGS) test(bug.name, { skip: !existsSync(wasm) && 'no wasm yet' }, async () => {

@@ -4,16 +4,17 @@
 // The modules in src/ are put one after the other, each after what it imports. Each becomes a function that returns
 // its exports, so that names stay apart; the entry stays open at the end, because it waits for the lab.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Script } from 'node:vm';
 import { deflateRawSync } from 'node:zlib';
+import { built } from './wasm.mjs';
 
 const web = dirname(fileURLToPath(import.meta.url)), src = join(web, 'src');
-// `cargo` puts what it builds into CARGO_TARGET_DIR, if that is set.
-const wasmPath = process.argv[2] ?? join(resolve(process.env.CARGO_TARGET_DIR || join(web, '../target')), 'wasm32-unknown-unknown/wasm/kintsugi_wasm.wasm');
+const wasmPath = process.argv[2] ?? built;
 if (!existsSync(wasmPath)) {
-  console.error(`${wasmPath} is missing. This makes it: cargo build -p kintsugi-wasm --profile wasm --target wasm32-unknown-unknown`);
+  const make = 'cargo build -p kintsugi-wasm --profile wasm --target wasm32-unknown-unknown';
+  console.error(`${wasmPath} is missing. This makes it: ${make}`);
   process.exit(1);
 }
 const read = name => readFileSync(join(src, name), 'utf8');

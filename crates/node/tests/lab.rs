@@ -3,6 +3,7 @@ use kintsugi_core::engine::{Run, RunStatus};
 use kintsugi_node::client::Client;
 use kintsugi_node::cluster::{self, free_ports, vitality, Home};
 use kintsugi_node::torture::audit;
+use kintsugi_sim::services::opening_balance;
 use reqwest::{RequestBuilder, StatusCode};
 use serde_json::{json, Value};
 use std::fs;
@@ -218,6 +219,22 @@ async fn only_what_kin_up_started_is_touched() {
     let view = lab.sees("an end", |v| v["headline"]["title"] == "No bowl answers.").await;
     assert_eq!((&view["nodes"][0]["role"], &view["nodes"][0]["crashes"]), (&json!("stopped"), &json!(0)));
     assert_eq!(view["workers"][0]["state"], "down");
+}
+
+/// Somebody who broke a bowl and then sends an agent has to see from its end that the cluster works.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_trip_from_the_page_can_be_paid() {
+    let lab = Lab::start("lab-paid", 1, 1).await;
+    lab.sees("a leader", |v| leader(v).is_some()).await;
+    for _ in 0..25 {
+        lab.act(json!({ "op": "submit", "agent": "trip", "input": "" })).await.unwrap();
+    }
+    for run in lab.client().runs(100).await.unwrap() {
+        let trip: Value = serde_json::from_str(&run.input).unwrap();
+        let price = trip["flight"]["cents"].as_u64().unwrap() + trip["hotel"]["cents"].as_u64().unwrap();
+        let money = opening_balance(&format!("trip:{}", trip["booking"].as_str().unwrap()));
+        assert!(price + price / 20 <= money, "{trip} with {money}");
+    }
 }
 
 /// An upgrade puts a new file in the place of the program while it runs.

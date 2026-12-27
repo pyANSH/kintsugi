@@ -7,7 +7,7 @@ use kintsugi_node::crc::crc32c;
 use kintsugi_node::ledger::{Event, Ledger, Line, Opening};
 use kintsugi_sim::agents::TOKEN_BUDGET;
 use nix::sys::signal::Signal;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
 use std::net::{TcpListener, TcpStream};
@@ -511,8 +511,12 @@ async fn a_trip_without_an_input_can_be_paid() {
     }
     let over = |runs: String| runs.matches("done").count() + runs.matches("failed").count();
     until("all trips", || over(place.kin(&["runs", "--limit", "100"]).1) == 25);
-    for run in place.client().runs(100).await.unwrap() {
-        assert!(matches!(&run.status, RunStatus::Done(Ok(_))), "{:?}", run.status);
+    let runs = place.client().runs(100).await.unwrap();
+    let booking = |run: &Run| serde_json::from_str::<Value>(&run.input).unwrap()["booking"].clone();
+    for run in &runs {
+        // By a rare chance two trips get the same number, and then they share the money of one.
+        let alone = runs.iter().filter(|other| booking(other) == booking(run)).count() == 1;
+        assert!(!alone || matches!(&run.status, RunStatus::Done(Ok(_))), "{:?}", run.status);
     }
 }
 

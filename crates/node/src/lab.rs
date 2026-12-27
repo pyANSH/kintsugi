@@ -183,7 +183,7 @@ impl Hands {
             },
             Op::Submit { agent, input } => {
                 let input = match input.as_str() {
-                    "" => agents::sample_input(&agent, &mut Rng::new(random()?)).ok_or("there is no such agent")?,
+                    "" => agents::payable_input(&agent, &mut Rng::new(random()?)).ok_or("there is no such agent")?,
                     _ => input,
                 };
                 let key = format!("lab-{:016x}", random()?);

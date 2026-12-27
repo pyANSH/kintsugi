@@ -5,8 +5,9 @@ import { test } from 'node:test';
 import { Bowls } from '../src/bowls.js';
 import { Lab } from '../src/engine.js';
 import { caller } from '../src/transport.js';
+import { built } from '../wasm.mjs';
 
-const wasm = process.env.LAB_WASM ?? new URL('../../target/wasm32-unknown-unknown/wasm/kintsugi_wasm.wasm', import.meta.url), skip = !existsSync(wasm) && 'no wasm yet';
+const wasm = process.env.LAB_WASM ?? built, skip = !existsSync(wasm) && 'no wasm yet';
 const SCENARIO = { seed: 7, nodes: 5, workers: 3, load: 6, auto_approve: false, timing: 'lab', mutants: [], ops: [] };
 async function lab() {
   const { instance } = await WebAssembly.instantiate(readFileSync(wasm), {}), call = caller(instance.exports);
