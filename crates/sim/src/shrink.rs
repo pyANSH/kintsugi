@@ -200,6 +200,7 @@ fn plainer(op: &Op) -> Vec<Op> {
                 slow_ppm: short(slow_ppm.into()) as u32,
             },
         ],
+        Op::Delay { from, to, us } => vec![Op::Delay { from, to, us: short(us) }],
         Op::SlowDisk { node, fsync_us } => vec![Op::SlowDisk { node, fsync_us: short(fsync_us) }],
         Op::SkewClock { node, ms } => vec![Op::SkewClock { node, ms: short(ms.unsigned_abs()) as i64 * ms.signum() }],
         Op::PauseWorker { worker, us } => vec![Op::PauseWorker { worker, us: short(us) }],

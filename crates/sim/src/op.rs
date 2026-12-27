@@ -40,6 +40,13 @@ pub enum Op {
         to: NodeId,
     },
     Heal,
+    /// What is on its way between these nodes now arrives this long from now, whenever it was due. A long time holds it
+    /// back, and a short one lets it go.
+    Delay {
+        from: NodeId,
+        to: NodeId,
+        us: Micros,
+    },
     /// Per message, in parts per million.
     NetFaults {
         drop_ppm: u32,
@@ -80,6 +87,21 @@ pub enum Op {
         payload: String,
     },
     Cancel {
+        run: u64,
+    },
+    /// Whoever submits a run from now on gives it this many tokens.
+    Budget {
+        tokens: u64,
+    },
+    /// Somebody wants to see the newest runs.
+    List {
+        limit: u32,
+    },
+    /// From now on workers ask a person, not the mail service, what became of a mail.
+    AskPeople,
+    /// If the last step of this run is a mail in doubt, a person bars whatever is still on its way to the mail
+    /// service, looks into the outbox, and tells the cluster whether the mail went out.
+    LookUp {
         run: u64,
     },
 }

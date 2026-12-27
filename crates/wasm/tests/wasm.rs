@@ -51,9 +51,10 @@ fn wasm_and_native_agree() {
     let built = Command::new(env!("CARGO")).args(build).current_dir(root).status().unwrap();
     assert!(built.success());
 
-    let hunt = json!({ "call": "hunt", "mutant": "BlindRetry", "from": 1, "seeds": 60 });
+    let hunts = ["BlindRetry", "ForgetVote", "ProbeWithoutFence"];
+    let hunts = hunts.map(|mutant| json!({ "call": "hunt", "mutant": mutant, "from": 1, "seeds": 400 }));
     let calls: Vec<String> =
-        [session("lab"), session("fast"), vec![hunt]].concat().iter().map(Value::to_string).collect();
+        [session("lab"), session("fast"), hunts.to_vec()].concat().iter().map(Value::to_string).collect();
     // An absolute one replaces the root, as it does for `cargo`.
     let target = Path::new(root).join(std::env::var_os("CARGO_TARGET_DIR").unwrap_or("target".into()));
     let mut node = Command::new("node")

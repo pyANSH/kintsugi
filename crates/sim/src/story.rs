@@ -167,8 +167,18 @@ impl Story {
                 };
                 ("info", format!("{name} is down for {}.", seconds(*us)), id.into())
             }
+            Op::Delay { from, to, us: ..1_000 } => {
+                let text = format!("What was on its way from {} to {} gets through.", bowl(*from), bowl(*to));
+                ("info", text, node(*to))
+            }
+            Op::Delay { from, to, us } => {
+                let (from, to, late) = (bowl(*from), bowl(*to), seconds(*us));
+                ("info", format!("What is on its way from {from} to {to} is held up for {late}."), String::new())
+            }
+            Op::Budget { tokens } => ("info", format!("New runs may use {tokens} tokens now."), String::new()),
+            Op::AskPeople => ("info", "Workers now ask a person what became of a mail.".into(), String::new()),
             // These are told when the cluster has accepted them.
-            Op::Submit { .. } | Op::Signal { .. } | Op::Cancel { .. } => return,
+            Op::Submit { .. } | Op::Signal { .. } | Op::Cancel { .. } | Op::List { .. } | Op::LookUp { .. } => return,
         };
         let about = if about.is_empty() { vec![] } else { vec![about] };
         self.tell(now, kind, text, &about);

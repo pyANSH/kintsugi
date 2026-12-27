@@ -1,10 +1,16 @@
 //! Clients: people and programs that submit runs, look at them and approve what needs approval.
-use crate::agents::{APPROVAL_SIGNAL, APPROVED, TOKEN_BUDGET};
+use crate::agents::{APPROVAL_SIGNAL, APPROVED};
 use crate::check::Expected;
 use crate::ctx::{Ctx, Event};
 use crate::net::{Addr, Ask, Told};
+use crate::op::Micros;
+use crate::services::{Answer, Request, Services};
 use crate::session::{Heard, Session};
-use kintsugi_core::engine::{Command, Query, QueryReply, Reply, Run, RunId, RunStatus, StepState};
+use crate::story::is_open;
+use crate::worker::NEVER_HAPPENED;
+use kintsugi_core::engine::{
+    resolve_signal, Command, Engine, Query, QueryReply, Reply, Run, RunId, RunStatus, StepState,
+};
 use std::collections::VecDeque;
 
 #[derive(Clone, Debug)]
@@ -13,6 +19,28 @@ pub enum Errand {
     Signal { run: RunId, name: String, payload: String },
     Cancel { run: RunId },
     Look(Query),
+}
+
+impl Errand {
+    pub fn list(limit: u32) -> Errand {
+        Errand::Look(Query::Runs { limit, before: None })
+    }
+
+    /// What a person says about the mail in doubt of this run, see `Op::LookUp`. The answer names the attempt, and no
+    /// attempt before the present epoch can change it any more. `None`: nothing is in doubt, or the outbox cannot be
+    /// opened right now.
+    pub fn look_up(now: Micros, engine: &Engine, services: &mut Services, id: RunId) -> Option<Errand> {
+        let run = engine.run(id).filter(|run| is_open(run))?;
+        let step = run.journal.last()?;
+        let StepState::InDoubt { epoch } = step.state else { return None };
+        let fence = Request::Fence { key: format!("r{id}/s{}", step.seq), epoch: run.epoch.max(epoch + 1) };
+        let payload = match services.call(now, &fence).answer {
+            Answer::Happened(Some(Ok(result))) => result,
+            Answer::Happened(_) => NEVER_HAPPENED.to_owned(),
+            _ => return None,
+        };
+        Some(Errand::Signal { run: id, name: resolve_signal(step), payload })
+    }
 }
 
 /// A run somebody submitted and told the others about.
@@ -53,7 +81,7 @@ impl Client {
         let Some(errand) = self.errands.pop_front() else { return };
         let ask = match errand {
             Errand::Submit { key, agent, input } => {
-                Ask::Do(Command::Submit { key, agent, input, token_budget: TOKEN_BUDGET })
+                Ask::Do(Command::Submit { key, agent, input, token_budget: ctx.token_budget })
             }
             Errand::Signal { run, name, payload } => Ask::Do(Command::Signal { run, name, payload }),
             Errand::Cancel { run } => Ask::Do(Command::Cancel { run, reason: "somebody changed their mind".into() }),

@@ -360,6 +360,7 @@ impl World {
                 ctx.net.cuts.clear();
                 any
             }
+            Op::Delay { from, to, us } => ctx.delay(Addr::Node(*from), Addr::Node(*to), *us),
             Op::NetFaults { drop_ppm, dup_ppm, slow_ppm } => {
                 let faults = Faults { drop_ppm: *drop_ppm, dup_ppm: *dup_ppm, slow_ppm: *slow_ppm };
                 std::mem::replace(&mut ctx.net.faults, faults) != faults
@@ -410,6 +411,15 @@ impl World {
                 return self.clients[0].add(ctx, errand);
             }
             Op::Cancel { run } => return self.clients[0].add(ctx, Errand::Cancel { run: *run }),
+            Op::Budget { tokens } => std::mem::replace(&mut ctx.token_budget, *tokens) != *tokens,
+            Op::List { limit } => return self.clients[0].add(ctx, Errand::list(*limit)),
+            Op::AskPeople => !std::mem::replace(&mut ctx.ask_people, true),
+            Op::LookUp { run } => {
+                let engine = self.latest_engine().clone();
+                let answer = Errand::look_up(now, &engine, &mut self.services, *run);
+                answer.into_iter().for_each(|answer| self.clients[0].add(&mut self.ctx, answer));
+                return;
+            }
         };
         if changed {
             self.ctx.story.op(now, op);
@@ -470,6 +480,7 @@ impl World {
         let last = run.journal.last().map(|s| &s.state);
         self.workers.is_empty()
             || run.status == RunStatus::Paused
+            || run.status == RunStatus::Waiting && matches!(last, Some(StepState::InDoubt { .. }))
             || !self.scenario.auto_approve && matches!(last, Some(StepState::AwaitingSignal { .. }))
     }
 

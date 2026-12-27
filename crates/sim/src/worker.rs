@@ -14,6 +14,9 @@ use kintsugi_core::engine::{Assignment, Command, Epoch, Reply, RunId, StepKind, 
 use kintsugi_core::mutants::Mutant;
 use std::sync::Arc;
 
+/// What a person answers about a mail that never went out. Any other answer is what the mail service said about it.
+pub const NEVER_HAPPENED: &str = "no";
+
 #[derive(Clone, Debug)]
 pub struct Worker {
     pub id: u64,
@@ -220,6 +223,12 @@ impl Worker {
             (Reply::Assigned(Some(a)), _) => self.take(ctx, *a),
             (Reply::Proceed { attempt, key }, _) => self.act(ctx, attempt, key),
             (Reply::InDoubt { key }, _) => self.settle(ctx, key),
+            (Reply::Recorded(Ok(answer)), Command::AwaitSignal { run, epoch, seq, name, .. })
+                if name.starts_with("resolve:") =>
+            {
+                let happened = (answer != NEVER_HAPPENED).then_some(Ok(answer));
+                self.tell(ctx, Command::StepResolve { run: *run, epoch: *epoch, seq: *seq, happened });
+            }
             (Reply::Recorded(result), _) => self.record(ctx, result),
             (Reply::Ok, Command::StepEnd { result, .. }) => self.record(ctx, result.clone()),
             (Reply::Ok, Command::StepResolve { happened: Some(result), .. }) => self.record(ctx, result.clone()),
@@ -319,6 +328,11 @@ impl Worker {
     fn settle(&mut self, ctx: &mut Ctx, key: String) {
         let Some(task) = self.mind.as_mut().and_then(|m| m.task.as_mut()) else { return };
         task.early = None;
+        if ctx.ask_people {
+            let (run, epoch, seq) = (task.run, task.epoch, task.journal.len() as u32);
+            let name = format!("resolve:{seq}");
+            return self.tell(ctx, Command::AwaitSignal { run, epoch, seq, name, timeout_ms: None });
+        }
         let request = if ctx.mutants.has(Mutant::ProbeWithoutFence) {
             Request::Probe { key }
         } else {

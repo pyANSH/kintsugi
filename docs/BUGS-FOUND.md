@@ -264,6 +264,17 @@ kept in `crates/sim/scenarios`.
 - **A disk could not keep a write that nobody was told about.** After a power cut, a real disk may have all of the last
   write although the news of it was lost. The simulated one always lost at least a part, so this was never tried.
   [`a_torn_write_leaves_a_clean_prefix`]
+- **The opponent did not do some things that happen in real life.** Three guards of the core could be taken away, and no
+  hunt noticed. No vote ever arrived so late that its candidate already stood in a later term, where it could make a
+  second leader. Every signal was called `approve`, so a signal of any name could have passed for an approval. A worker
+  that vanished stayed away until its lease was over, so it never met its own old call to the mail service. The opponent
+  now does all three. The first two had no unit test either.
+  [`the_opponents_reach_the_dark_corners`, `a_late_vote_does_not_count_in_a_later_term`,
+  `a_signal_of_another_name_is_no_approval`]
+- **Some paths of the engine were never taken.** Every budget of tokens was large enough for any run, no person ever
+  settled a mail in doubt, and nobody asked for the list of runs. Some universes now have small budgets, in some of them
+  workers ask a person instead of the mail service, and there is a rule for the list.
+  [`the_opponents_reach_the_dark_corners`, `a_list_shows_the_newest_run_that_was_acknowledged`]
 - **Lost submissions were looked for only at the end.** Hunts in the page and replays stop earlier and missed them. The
   check now runs all the time.
 - **A cluster without a leader broke no rule.** Only runs that were in the engine could count as stuck. If no node ever
@@ -325,3 +336,10 @@ Three stayed hidden because they need a rare coincidence: a vote for a candidate
 pre-votes stops as well; a late snapshot that drops newer entries; and the second bug in this list, the refusal that
 confirms a read. Unit tests catch all three. The one for the vote was missing and is new:
 `a_vote_goes_only_to_a_log_that_is_as_new`. So a clean hunt is strong evidence, but no proof.
+
+Some paths are never taken in the simulator. Unit tests in `crates/core/tests/engine.rs` cover them:
+
+- The engine drops old closed runs, sub-agents, submission keys and client sessions to save memory. It keeps 1,000 or
+  more of each, and no universe is that large.
+- A worker reports a step again that is finished or in doubt. The workers of the simulator report each attempt once.
+- An agent contradicts its journal. The agents of the simulator never change their minds.

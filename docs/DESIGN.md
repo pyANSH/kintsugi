@@ -152,7 +152,8 @@ runs the same hunter in slices.
 - Every seed has its own mix of faults and hardly ever all of them (swarm testing), since one kind of fault can hide
   what another would show.
 - Some bugs need a coincidence that chance does not bring. So most opponents watch the world and wait for a moment:
-  a step that begins, a new leader, a voter whom two candidates ask, an old entry that spreads without one of the new term
+  a step that begins, a new leader, a vote that can be held back, a voter whom two candidates ask, an old entry that
+  spreads without one of the new term
   (figure 8 of the Raft paper). They do not know which bug is planted, and the correct build faces the same ones.
 - When the faults are over, about every fourth universe has to finish its work while a minority of the nodes stays down,
   with a single worker. The others come back after that.

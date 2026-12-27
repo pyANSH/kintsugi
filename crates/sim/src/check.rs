@@ -346,6 +346,8 @@ impl Checker {
                 known.epoch = known.epoch.max(a.epoch);
                 known.begun = known.begun.max(a.journal.len());
             }
+            // An answer for the worker. The step is still open.
+            (Command::AwaitSignal { name, .. }, Reply::Recorded(_)) if settles(name) => {}
             (Command::StepEnd { seq, .. }, Reply::Ok)
             | (Command::StepResolve { seq, happened: Some(_), .. }, Reply::Ok)
             | (Command::StepBegin { seq, .. } | Command::AwaitSignal { seq, .. }, Reply::Recorded(_)) => {
@@ -355,7 +357,7 @@ impl Checker {
             | (Command::StepEnd { seq, .. }, Reply::Parked)
             | (Command::Sleep { seq, .. } | Command::AwaitSignal { seq, .. }, Reply::Parked)
             | (Command::SpawnAll { seq, .. }, Reply::Parked) => known.begun = known.begun.max(step(seq)),
-            (Command::Signal { .. }, Reply::Ok) => known.sent += 1,
+            (Command::Signal { name, .. }, Reply::Ok) => known.sent += usize::from(!settles(name)),
             (Command::Finish { .. } | Command::Cancel { .. }, Reply::Ok) => known.ended = true,
             _ => {}
         }
@@ -366,6 +368,7 @@ impl Checker {
         let run = match query {
             Query::Run(id) => self.told_runs.contains_key(id).then_some(*id),
             Query::RunByKey(key) => self.told_keys.get(key).copied(),
+            Query::Runs { .. } => self.told_keys.values().max().copied(),
             _ => None,
         };
         let known = run.and_then(|id| self.told_runs.get(&id)).copied().unwrap_or_default();
@@ -380,7 +383,18 @@ impl Checker {
     }
 
     pub fn read(&mut self, now: Micros, query: &Query, expected: &Expected, reply: &QueryReply) {
-        let (Some(id), QueryReply::Run(seen)) = (expected.run, reply) else { return };
+        let Some(id) = expected.run else { return };
+        let seen = match (reply, query) {
+            (QueryReply::Run(seen), _) => seen.as_deref(),
+            // A list ends somewhere, and then every run in it has to be newer.
+            (QueryReply::Runs(list), Query::Runs { limit, .. })
+                if list.len() == *limit as usize && list.iter().all(|run| run.id > id) =>
+            {
+                return;
+            }
+            (QueryReply::Runs(list), _) => list.iter().find(|run| run.id == id),
+            _ => return,
+        };
         let Some(run) = seen else {
             // Old runs may be dropped, but never one that is open.
             let droppable = expected.known.ended && self.runs.len() > RETAINED_RUNS;
@@ -462,11 +476,12 @@ impl Known {
         let finished = steps().filter(|s| matches!(s.state, StepState::Done(_))).count();
         let delivered =
             steps().filter(|s| s.name.starts_with("signal:") && matches!(s.state, StepState::Done(Ok(_)))).count();
+        let kept = run.mailbox.iter().filter(|(name, _)| !settles(name));
         Known {
             epoch: run.epoch,
             begun: run.journal.len(),
             finished,
-            signals: delivered + run.mailbox.values().map(Vec::len).sum::<usize>(),
+            signals: delivered + kept.map(|(_, waiting)| waiting.len()).sum::<usize>(),
             sent: 0,
             ended: !is_open(run),
         }
@@ -487,6 +502,11 @@ impl Known {
         self.signals = self.signals.max(other.signals);
         self.ended |= other.ended;
     }
+}
+
+/// An answer about a step in doubt is thrown away once the step is settled, unlike all other signals.
+fn settles(signal: &str) -> bool {
+    signal.starts_with("resolve:")
 }
 
 /// The run a command is about.
@@ -614,5 +634,32 @@ mod tests {
         checker.read(0, &query, &late, &submitted);
         checker.read(0, &query, &early, &QueryReply::Run(None));
         assert_eq!(rules(&checker), ["read_linearizability"; 2]);
+    }
+
+    #[test]
+    fn a_list_shows_the_newest_run_that_was_acknowledged() {
+        let mut engine = Engine::default();
+        let mut checker = Checker::new(3);
+        for seq in 1..=3 {
+            let (key, agent) = (format!("k{seq}"), String::new());
+            let cmd = Command::Submit { key, agent, input: String::new(), token_budget: 0 };
+            let reply = engine.apply(&Envelope { client: 1, seq, now: 0, cmd: cmd.clone() });
+            // Nobody has heard of the third one yet.
+            if seq < 3 {
+                checker.acknowledged(&cmd, &reply);
+            }
+        }
+        let mut all: Vec<Run> = engine.runs().cloned().collect();
+        all.reverse();
+        let query = |limit| Query::Runs { limit, before: None };
+        let expected = checker.expected(&query(2));
+        for (limit, list) in [(2, &all[..2]), (1, &all[..1]), (9, &all[1..])] {
+            checker.read(0, &query(limit), &expected, &QueryReply::Runs(list.to_vec()));
+        }
+        assert!(rules(&checker).is_empty());
+        for (limit, list) in [(2, &all[..1]), (2, &all[2..]), (9, &[])] {
+            checker.read(0, &query(limit), &expected, &QueryReply::Runs(list.to_vec()));
+        }
+        assert_eq!(rules(&checker), ["read_linearizability"; 3]);
     }
 }

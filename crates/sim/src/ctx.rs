@@ -1,4 +1,5 @@
 //! What every actor needs: the clock, the queue, the network, and somebody who watches.
+use crate::agents::TOKEN_BUDGET;
 use crate::check::Checker;
 use crate::client::{Errand, Job};
 use crate::net::{Addr, Body, Net, Packet};
@@ -68,6 +69,10 @@ pub struct Ctx {
     pub queue: BTreeMap<(Micros, u64), Event>,
     last_id: u64,
     pub net: Net,
+    /// What a new submission may use.
+    pub token_budget: u64,
+    /// See `Op::AskPeople`.
+    pub ask_people: bool,
     /// For the waits and whims of workers and clients.
     pub rng: Rng,
     pub check: Checker,
@@ -86,6 +91,8 @@ impl Ctx {
             queue: BTreeMap::new(),
             last_id: 0,
             net: Net::new(rng.split()),
+            token_budget: TOKEN_BUDGET,
+            ask_people: false,
             rng: rng.split(),
             check: Checker::new(nodes),
             story: Story::default(),
@@ -107,6 +114,22 @@ impl Ctx {
     /// Some time within the range.
     pub fn draw(&mut self, (lo, hi): (Micros, Micros)) -> Micros {
         self.rng.range(lo, hi)
+    }
+
+    /// Everything that is on its way from one to the other arrives in `delay` instead, in the same order. False if
+    /// there is nothing.
+    pub fn delay(&mut self, from: Addr, to: Addr, delay: Micros) -> bool {
+        let under_way = |event: &Event| matches!(event, Event::Deliver(p) if (p.from, p.to) == (from, to) && !p.lost);
+        let keys: Vec<_> = self.queue.iter().filter(|(_, event)| under_way(event)).map(|(key, _)| *key).collect();
+        let arrives = self.now.saturating_add(delay);
+        for key in &keys {
+            if let Some(Event::Deliver(mut packet)) = self.queue.remove(key) {
+                Arc::make_mut(&mut packet).arrives = arrives;
+                let id = self.next_id();
+                self.queue.insert((arrives, id), Event::Deliver(packet));
+            }
+        }
+        !keys.is_empty()
     }
 
     pub fn send(&mut self, from: Addr, to: Addr, body: Body) {
