@@ -155,6 +155,9 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
 - **Messages stayed invisible after going back in time.** The page remembered the highest message it had shown and drew
   only newer ones, but after a jump back the numbers are lower. A jump now clears that memory. There is no test for this
   one.
+- **The page could not be built with `CARGO_TARGET_DIR` set.** `web/build.mjs` looked only into `target` and ended with
+  a stack trace. It now looks where `cargo` puts the file, and if that is missing, one line says which command makes it.
+  [`without the lab, one line says where it should be and which command makes it`]
 
 ## The simulator and its checkers
 
