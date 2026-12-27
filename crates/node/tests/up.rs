@@ -749,8 +749,11 @@ fn a_peer_port_that_others_can_reach_has_to_be_asked_for() {
 fn torture_takes_its_processes_along() {
     let temporary: PathBuf = Place::new("tortured").0 .0.clone();
     let mut torture = Process::new(KIN);
-    torture.args(["torture", "--minutes=1", "--seed=3"]).env("TMPDIR", &temporary).stdout(Stdio::null());
-    let mut torture = torture.spawn().unwrap();
+    torture.args(["torture", "--minutes=1", "--seed=3"]).env("TMPDIR", &temporary);
+    // Nor does a reader who is gone end it.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let mut torture = torture.stdout(writer).spawn().unwrap();
     let children = || {
         let mut found = Vec::new();
         for process in fs::read_dir("/proc").unwrap().filter_map(|p| p.ok()) {

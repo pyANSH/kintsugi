@@ -30,8 +30,8 @@ use std::pin::pin;
 use std::process::{ExitCode, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{ChildStderr, Command};
 use tokio::signal::unix::{signal, SignalKind};
 use tokio::time::{sleep, timeout};
 
@@ -215,8 +215,8 @@ async fn drive(args: Args, home: Option<&Home>, stage: &Stage) -> Result<ExitCod
         }
         // Another session may have come at any time. A new one would shut it out, but not stop what it is doing.
         if !take && job.as_ref().is_some_and(|run| is_busy(&journal, run)) {
-            say("a session is at work on this job, or was within the last minute. Waiting for it to end. --take would \
-                 take the job from it");
+            say("a session is at work on this job, or was within the last minute. Waiting for it to end. To take \
+                 the job from it, start this again with --take");
             while look(&mut journal, &args.key, &mut take).await?.is_some_and(|run| is_busy(&journal, &run)) {
                 sleep(Duration::from_secs(1)).await;
             }
@@ -363,6 +363,15 @@ fn lock(dir: &Path, key: &str) -> Result<File> {
 
 fn say(text: &str) {
     eprintln!("kin run: {text}");
+}
+
+/// What `claude` complains about, for whoever reads our own messages. `claude` does not write there itself: it would end
+/// at the first word that nobody reads.
+async fn pass_on(mut complaints: ChildStderr) {
+    let mut some = [0; 4096];
+    while let Ok(n @ 1..) = complaints.read(&mut some).await {
+        let _ = std::io::stderr().write_all(&some[..n]);
+    }
 }
 
 /// `recap`: what earlier sessions did, if there were any.
@@ -527,10 +536,12 @@ impl Session {
             .args(["--mcp-config", &config.to_string(), "--session-id", &id])
             .args(options)
             .env(RUN_SESSION, &id)
-            .stdin(Stdio::piped());
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped());
         let status: Result<ExitStatus> = async {
             let mut claude = command.spawn().map_err(|e| format!("cannot start {}: {e}", args.claude.display()))?;
             stage.claude.store(claude.id().unwrap_or(0), Relaxed);
+            let complaints = tokio::spawn(pass_on(claude.stderr.take().ok_or("no messages")?));
             if let Some(mut stdin) = claude.stdin.take() {
                 // If it is gone already, its exit status tells.
                 let _ = stdin.write_all(prompt(&args.key, goal, recap.as_deref()).as_bytes()).await;
@@ -550,7 +561,10 @@ impl Session {
                 }
             }
             self.ended = true;
-            Ok(claude.wait().await?)
+            let status = claude.wait().await?;
+            // A process that it has left behind may keep this open.
+            let _ = timeout(Duration::from_secs(1), complaints).await;
+            Ok(status)
         }
         .await;
         stage.claude.store(0, Relaxed);

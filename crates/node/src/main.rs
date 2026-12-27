@@ -12,7 +12,7 @@ use kintsugi_node::ledger::{self, Ledger};
 use kintsugi_node::local::{self, random, Local};
 use kintsugi_node::storage::{self, Storage};
 use kintsugi_node::worker::{self, Provider};
-// For what is not over with its output. Both leave a lost reader alone.
+// For what is not over with its output. None of them minds a lost reader.
 use kintsugi_node::{eprint, eprintln, println as tell};
 use kintsugi_node::{hook, lab, mcp, run, server, torture, Error, Result};
 use kintsugi_sim::agents::{self, TOKEN_BUDGET};
@@ -308,7 +308,7 @@ async fn execute(cli: Cli) -> Result<ExitCode> {
         Command::Torture(args) => {
             let Torture { minutes, seed, nodes, workers, clients, keep, forget_keys } = args;
             let seed = seed.map_or_else(|| random().map(|r| r % 1_000_000), Ok)?;
-            println!("{nodes} nodes, {workers} workers, {clients} clients, seed {seed}, {minutes} min of faults");
+            tell!("{nodes} nodes, {workers} workers, {clients} clients, seed {seed}, {minutes} min of faults");
             let opts = torture::Options { minutes, seed, nodes, workers, clients, keep, forget_keys };
             let report = tokio::select! {
                 report = torture::main(opts) => report?,

@@ -1405,6 +1405,7 @@ fn kin_run_starts_nothing_that_is_not_the_subscription() {
         ("token", "LOGIN", "oauth_token"),
         ("tool", "SETTING", "CLAUDE_CODE_USE_POWERSHELL_TOOL=1"),
         ("off", "SETTING", "CLAUDE_CODE_USE_BEDROCK=0"),
+        ("project", "SETTING", "ANTHROPIC_VERTEX_PROJECT_ID=p"),
     ] {
         let out = kin_run_command(&dir.0, &["--key", key], done).args(["--", "g"]).env(name, value).output().unwrap();
         assert!(out.status.success(), "{key}: {}", String::from_utf8_lossy(&out.stderr));
@@ -1544,8 +1545,10 @@ fn the_right_to_take_a_job_ends_with_the_first_wait() {
 fn kin_run_goes_on_when_nobody_reads_what_it_says() {
     let dir = Folder::new();
     let script = r#"
+        echo "a warning" >&2
         used a Bash "send a"; send a; sent a; came a ok
         while [ ! -e "$DIR/gone" ]; do sleep 0.05; done
+        echo "a warning" >&2; sleep 0.2; echo "a warning" >&2
         used b Bash "send b"; send b; sent b; came b no true; sleep 0.5; send c; sent c
         hook Stop '"last_assistant_message":"all sent\nJOB DONE"'"#;
     let (reader, writer) = std::io::pipe().unwrap();
@@ -1554,9 +1557,8 @@ fn kin_run_goes_on_when_nobody_reads_what_it_says() {
     let mut running = kin.spawn().unwrap();
     // It has the writing end too.
     drop(kin);
-    let mut line = String::new();
-    BufReader::new(reader).read_line(&mut line).unwrap();
-    has(&line, &["Bash send a"]);
+    let lines: Vec<String> = BufReader::new(reader).lines().take(2).map(Result::unwrap).collect();
+    has(lines.join("\n"), &["Bash send a", "a warning"]);
     fs::write(dir.0.join("gone"), "").unwrap();
     assert_eq!(running.wait().unwrap().code(), Some(0));
     has(Session::start(&dir.0).resume("k"), &["is closed", "all sent"]);

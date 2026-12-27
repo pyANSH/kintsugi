@@ -136,10 +136,12 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
   no planted bugs and refuses such a file. It now prints the whole `cargo` command.
   [`a_planted_bug_is_caught_or_not_in_this_build`]
 - **A process ended when nobody read its messages any more.** `println!` and `eprintln!` panic when the other end of the
-  pipe is gone. So `kin run .. 2>&1 | head -2` killed its session in the middle of the work, a worker, a node or a lab
-  did not start, and a hunt ended without the file with its find. All of them now go on in silence. Only commands that
+  pipe is gone. So `kin run .. 2>&1 | head -2` killed its session in the middle of the work, a worker, a node, a lab or
+  a torture did not start, and a hunt ended without the file with its find. All of them now go on in silence. `claude`
+  wrote its warnings to the same pipe and ended at the first one, so `kin run` now passes them on. Only commands that
   have nothing left to do but print still end there. [`kin_run_goes_on_when_nobody_reads_what_it_says`,
-  `a_reader_who_is_gone_does_not_end_what_runs_long`, `a_hunt_goes_on_when_nobody_reads_what_it_says`]
+  `a_reader_who_is_gone_does_not_end_what_runs_long`, `a_hunt_goes_on_when_nobody_reads_what_it_says`,
+  `torture_takes_its_processes_along`]
 - **A worker with `--provider claude` could bill a cloud account.** It took two names of keys out of the environment of
   `claude`, `kin run` took more, and its hook looked for a third set. So `CLAUDE_CODE_USE_BEDROCK` and
   `ANTHROPIC_BASE_URL` reached the `claude` of the worker, and a gateway in the settings of a project got past the hook,

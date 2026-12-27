@@ -289,7 +289,7 @@ pub fn program() -> crate::Result<&'static str> {
 /// the subscription. A name that is not known here counts too, since it may be that of a new cloud.
 fn bills(name: &str, value: &str) -> bool {
     let is_set = !["", "0", "false"].contains(&value);
-    let is_free = name.contains("MODEL") || FREE.contains(&name);
+    let is_free = name.contains("MODEL") || FREE.contains(&name) || CLOUDS.iter().any(|begin| name.starts_with(begin));
     is_set && !is_free && PAYERS.iter().any(|begin| name.starts_with(begin))
 }
 
@@ -297,6 +297,14 @@ fn bills(name: &str, value: &str) -> bool {
 const PAYERS: [&str; 3] = ["ANTHROPIC_", "CLAUDE_CODE_USE_", "CLAUDE_CODE_API_KEY_FILE"];
 const FREE: [&str; 4] =
     ["ANTHROPIC_LOG", "ANTHROPIC_BETAS", "CLAUDE_CODE_USE_POWERSHELL_TOOL", "CLAUDE_CODE_USE_COWORK_PLUGINS"];
+/// Projects, addresses and keys of the clouds. Claude Code uses none of them until a `CLAUDE_CODE_USE_` names the cloud.
+const CLOUDS: [&str; 5] = [
+    "ANTHROPIC_AWS_",
+    "ANTHROPIC_BEDROCK_",
+    "ANTHROPIC_FOUNDRY_",
+    "ANTHROPIC_GOOGLE_CLOUD_",
+    "ANTHROPIC_VERTEX_",
+];
 
 /// The variables of this process that `claude` must not get. Others may not be UTF-8.
 pub fn payers() -> impl Iterator<Item = String> {
@@ -919,6 +927,8 @@ mod tests {
             "ANTHROPIC_MODEL",
             "ANTHROPIC_DEFAULT_HAIKU_MODEL",
             "ANTHROPIC_LOG",
+            "ANTHROPIC_VERTEX_PROJECT_ID",
+            "ANTHROPIC_FOUNDRY_API_KEY",
             "CLAUDE_CODE_USE_POWERSHELL_TOOL",
             "CLAUDE_CODE_OAUTH_TOKEN",
             "CLAUDE_CODE_API_KEY_HELPER_TTL_MS",
