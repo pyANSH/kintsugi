@@ -267,14 +267,15 @@ kept in `crates/sim/scenarios`.
 - **The opponent did not do some things that happen in real life.** Three guards of the core could be taken away, and no
   hunt noticed. No vote ever arrived so late that its candidate already stood in a later term, where it could make a
   second leader. Every signal was called `approve`, so a signal of any name could have passed for an approval. A worker
-  that vanished stayed away until its lease was over, so it never met its own old call to the mail service. The opponent
-  now does all three. The first two had no unit test either.
+  that vanished hardly ever came back while its own old call to the mail service was still on its way. The opponent now
+  does all three. The first two had no unit test either.
   [`the_opponents_reach_the_dark_corners`, `a_late_vote_does_not_count_in_a_later_term`,
   `a_signal_of_another_name_is_no_approval`]
 - **Some paths of the engine were never taken.** Every budget of tokens was large enough for any run, no person ever
-  settled a mail in doubt, and nobody asked for the list of runs. Some universes now have small budgets, in some of them
-  workers ask a person instead of the mail service, and there is a rule for the list.
-  [`the_opponents_reach_the_dark_corners`, `a_list_shows_the_newest_run_that_was_acknowledged`]
+  settled a mail in doubt, and nobody asked for the list of runs. Now some universes have small budgets, and in some,
+  workers ask a person instead of the mail service. A run that has its answer and still waits breaks a rule, and there
+  is a rule for the list. [`the_opponents_reach_the_dark_corners`, `a_run_that_has_its_answer_is_not_excused`,
+  `a_list_shows_the_newest_run_that_was_acknowledged`]
 - **Lost submissions were looked for only at the end.** Hunts in the page and replays stop earlier and missed them. The
   check now runs all the time.
 - **A cluster without a leader broke no rule.** Only runs that were in the engine could count as stuck. If no node ever

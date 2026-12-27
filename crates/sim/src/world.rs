@@ -1,5 +1,6 @@
 //! A universe: its parts, the loop that moves it, and the hands that disturb it.
 use crate::agents::{self, sample, sample_input};
+use crate::check::settles;
 use crate::client::{Client, Errand};
 use crate::ctx::{Ctx, Event};
 use crate::net::{Addr, Body, Faults, Packet};
@@ -476,11 +477,13 @@ impl World {
     }
 
     /// Some runs wait for a person who may never come, or have nobody to work on them.
-    fn is_excused(&self, run: &Run) -> bool {
+    pub(crate) fn is_excused(&self, run: &Run) -> bool {
         let last = run.journal.last().map(|s| &s.state);
+        let in_doubt = matches!(last, Some(StepState::InDoubt { .. }));
+        let answered = run.mailbox.keys().any(|name| settles(name));
         self.workers.is_empty()
             || run.status == RunStatus::Paused
-            || run.status == RunStatus::Waiting && matches!(last, Some(StepState::InDoubt { .. }))
+            || run.status == RunStatus::Waiting && in_doubt && !answered
             || !self.scenario.auto_approve && matches!(last, Some(StepState::AwaitingSignal { .. }))
     }
 

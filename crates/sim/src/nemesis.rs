@@ -8,6 +8,7 @@ use crate::net::{Addr, Body};
 use crate::node::{Live, Node};
 use crate::op::{Micros, Op, Pace, Scenario, Service};
 use crate::story::is_open;
+use crate::worker::NEVER_HAPPENED;
 use crate::World;
 use kintsugi_core::engine::{Run, RunId, RunStatus, StepKind, StepState, WorkerId};
 use kintsugi_core::mutants::Mutant;
@@ -313,12 +314,17 @@ impl Nemesis {
             return;
         }
         let unasked = self.rng.chance(100_000);
-        let doubt = |run: &&Run| {
-            let last = run.journal.last().map(|step| &step.state);
-            (run.status == RunStatus::Waiting || unasked) && matches!(last, Some(StepState::InDoubt { .. }))
-        };
-        let run = world.latest_engine().runs().filter(|run| is_open(run)).find(doubt).map(|run| run.id);
-        run.into_iter().for_each(|run| world.act(Op::LookUp { run }));
+        let doubt = world.latest_engine().runs().filter(|run| is_open(run)).find_map(|run| {
+            let step = run.journal.last().filter(|step| matches!(step.state, StepState::InDoubt { .. }))?;
+            let before = format!("resolve:{}:{}", step.seq, step.attempts.saturating_sub(1));
+            (run.status == RunStatus::Waiting || unasked).then_some((run.id, before))
+        });
+        let Some((run, before)) = doubt else { return };
+        // What somebody says about the attempt before must not settle this one.
+        if self.rng.chance(200_000) {
+            world.act(Op::Signal { run, name: before, payload: NEVER_HAPPENED.into() });
+        }
+        world.act(Op::LookUp { run });
     }
 
     fn strike_at_random(&mut self, world: &mut World, fault: Fault) {
@@ -409,8 +415,7 @@ fn send_signals(rng: &mut Rng, world: &mut World, run: RunId) {
     let (run, name) = match (paused, refund) {
         (Some(run), _) if rng.chance(700_000) => (run, "budget"),
         (_, refund) => {
-            // The last one is about an attempt that there never was.
-            let names = ["approve", "note", "Approve", "budget", "resolve:0:999"];
+            let names = ["approve", "note", "Approve", "budget"];
             let run = refund.filter(|_| rng.chance(800_000)).unwrap_or(run);
             (run, names[rng.range(0, names.len() as u64) as usize])
         }
@@ -667,6 +672,7 @@ fn mute(world: &mut World, node: NodeId) {
 mod tests {
     use super::*;
     use crate::agents::TOKEN_BUDGET;
+    use kintsugi_core::engine::{Command, Engine, Envelope};
     use std::collections::BTreeMap;
 
     /// A hunt proves little if its opponents never get to the places where bugs hide.
@@ -725,5 +731,31 @@ mod tests {
         for what in [&corners[..], &signals, &people, &others].concat() {
             assert!(reached.get(what).is_some_and(|times| *times >= 3), "{what}: {reached:?}");
         }
+    }
+
+    #[test]
+    fn a_run_that_has_its_answer_is_not_excused() {
+        let (world, _) = Nemesis::new(1, None);
+        let mut engine = Engine::default();
+        let (run, epoch, seq, name) = (1, 1, 0, "mail".to_owned());
+        let (kind, input) = (StepKind::AtMostOnce, String::new());
+        let poll = || Command::Poll { worker: 1, agents: vec![], lease_ms: 9 };
+        let cmds = [
+            Command::Submit { key: name.clone(), agent: name.clone(), input: input.clone(), token_budget: 9 },
+            poll(),
+            Command::StepBegin { run, epoch, seq, name, kind, input },
+            // The worker has forgotten what it did.
+            poll(),
+            Command::AwaitSignal { run, epoch: 2, seq, name: "resolve:0".into(), timeout_ms: None },
+        ];
+        for (seq, cmd) in (1..).zip(cmds) {
+            engine.apply(&Envelope { client: 1, seq, now: 0, cmd });
+        }
+        let mut waiting = engine.run(run).unwrap().clone();
+        waiting.mailbox.insert("note".into(), vec!["no".into()]);
+        assert!(world.is_excused(&waiting));
+        // Somebody has answered, but nothing woke the run.
+        waiting.mailbox.insert("resolve:0:1".into(), vec!["no".into()]);
+        assert!(!world.is_excused(&waiting));
     }
 }

@@ -505,7 +505,7 @@ impl Known {
 }
 
 /// An answer about a step in doubt is thrown away once the step is settled, unlike all other signals.
-fn settles(signal: &str) -> bool {
+pub fn settles(signal: &str) -> bool {
     signal.starts_with("resolve:")
 }
 
