@@ -609,7 +609,7 @@ impl Journal {
             return Err(format!("{} {hint}", unfinished(step)).into());
         }
         // It ended between two calls, or between two sessions. If nothing was done since, this asks for its end.
-        if let Some(step) = run.journal.last().filter(|s| wanted.is(s) && !was_told(&run, s, a.job)) {
+        if let Some(step) = ended_wait(&run).filter(|s| wanted.is(s) && !was_told(&run, s, a.job)) {
             if let Some(over) = self.tell(a.job, &run, step).await? {
                 return Ok(ControlFlow::Break(over));
             }
@@ -684,7 +684,7 @@ impl Journal {
     /// A session that opens its job once more gets a new handle. What it was told under an old one stays told.
     async fn carry(&mut self, job: Handle, run: &mut Run) -> Result<(), No> {
         let told = |step: &&StepRecord| self.met.iter().any(|old| was_told(run, step, *old));
-        let Some(seq) = run.journal.last().filter(told).map(|step| step.seq) else { return Ok(()) };
+        let Some(seq) = ended_wait(run).filter(told).map(|step| step.seq) else { return Ok(()) };
         self.note_told(job, run.id, seq).await?;
         run.mailbox.entry(format!("{TOLD}{seq}")).or_default().push(job.to_string());
         Ok(())
@@ -888,9 +888,9 @@ impl Journal {
     pub(super) fn recap(&self, job: Handle, run: &Run, lanes: &[Run]) -> String {
         let asked = effects::asked_later(run, lanes);
         // Not how it ended: that is for `job_wait` to say. If both did, one answer could be used twice.
-        let ended = run.journal.last().filter(|s| wait_over(s).is_some() && !was_told(run, s, job));
+        let ended = ended_wait(run).filter(|s| !was_told(run, s, job));
         let mut past = run.clone();
-        past.journal.truncate(run.journal.len() - usize::from(ended.is_some()));
+        past.journal.retain(|s| ended.is_none_or(|ended| s.seq != ended.seq));
         let mut text = asked.clone() + &effects::history(&past, lanes, RECAP - asked.len(), RECAP_EACH, |all| {
             let dir = self.store.files().join("results");
             let path = dir.join(format!("{:016x}-journal.txt", Plan::of(run).nonce));
@@ -994,6 +994,12 @@ pub(super) fn wait_over(step: &StepRecord) -> Option<String> {
         None if step.name == "sleep" => Some("the wait is over".to_owned()),
         None => Some(format!("a person was asked for approval and answered: {}", either(result))),
     }
+}
+
+/// The wait that ended last, if nothing was done since. The person may have said something: `yes, go on` in the chat
+/// must not hide the answer.
+fn ended_wait(run: &Run) -> Option<&StepRecord> {
+    run.journal.iter().rfind(|s| !effects::is_asked(s)).filter(|s| wait_over(s).is_some())
 }
 
 /// The name of the signal that a person was asked for.

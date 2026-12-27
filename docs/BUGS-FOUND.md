@@ -165,6 +165,12 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
   the answer had come, that was another step, and the call stayed open for the rest of its 280 seconds and then said
   that the job was still waiting. It now looks at the step that it waits for.
   [`an_answer_counts_once_next_to_the_hooks_too`]
+- **A yes was lost when the person also wrote it in the chat.** With the hooks and `kin mcp` in one session, Claude
+  asks for approval and ends its turn. The person approves with the command and writes "I said yes, go on". If Claude
+  then calls `job_open`, as the text about the wait suggests, the hooks refuse that and record what the person wrote.
+  This record was now the last step of the job, so `job_wait` asked for a new approval, and could do so each time.
+  What the person wrote no longer counts as something that was done after the answer.
+  [`an_answer_is_not_lost_when_the_person_says_so_in_the_chat`]
 - **Messages stayed invisible after going back in time.** The page remembered the highest message it had shown and drew
   only newer ones, but after a jump back the numbers are lower. A jump now clears that memory. There is no test for this
   one.

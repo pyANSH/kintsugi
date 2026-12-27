@@ -525,6 +525,27 @@ fn an_answer_counts_once_next_to_the_hooks_too() {
 }
 
 #[test]
+fn an_answer_is_not_lost_when_the_person_says_so_in_the_chat() {
+    let dir = Folder::new();
+    let hooks = Hooks { dir: &dir.0, id: "s", options: &[] };
+    hooks.prompt("send all");
+    hooks.run("t0", "send 0", "");
+    let mut tools = Session::start(&dir.0);
+    has(tools.call("job_wait", approval("1.1")).unwrap(), &["approve:1"]);
+
+    // The turn ended. The next one begins with `job_open`, as the text about the wait says, and the hooks write down
+    // what the person said.
+    answer(&dir.0, 1, "yes");
+    hooks.prompt("I said yes, go on");
+    let open = json!({ "tool_name": "mcp__kintsugi__job_open", "tool_use_id": "o", "tool_input": { "key": "k" } });
+    has(denied(&hooks.send("PreToolUse", open), false), &["under the handle 1.1"]);
+    let recap = context(&hooks.send("SessionStart", json!({ "source": "compact" })));
+    has(&recap, &["I said yes", "approve:1, has been answered"]);
+    has(tools.call("job_wait", approval("1.1")).unwrap(), &["answered: yes", "approve:1 only"]);
+    has(tools.call("job_wait", approval("1.1")).unwrap(), &["Waiting for a person", "approve:3"]);
+}
+
+#[test]
 fn kin_run_brings_an_answer_to_the_next_session_once() {
     let dir = Folder::new();
     // The first one ends while it waits. The second one dies right after it was told, and the third one is told too.

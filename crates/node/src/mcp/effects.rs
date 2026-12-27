@@ -121,6 +121,11 @@ fn is_note(step: &StepRecord) -> bool {
     [ASKED, SAID_DONE].contains(&step.name.as_str()) && Effect::of(step).is_some()
 }
 
+/// Whether this step only says what the person asked for.
+pub(super) fn is_asked(step: &StepRecord) -> bool {
+    step.name == ASKED && is_note(step)
+}
+
 /// Whether the hooks journal this step, and not the model.
 pub(super) fn is_effect(step: &StepRecord) -> bool {
     Effect::of(step).is_some()
@@ -475,7 +480,7 @@ fn hold_back<'a>(call: &Call, by: &str, runs: impl Iterator<Item = &'a Run>) -> 
 /// What the person asked for after the job had begun.
 pub(super) fn asked_later(run: &Run, lanes: &[Run]) -> String {
     let mut notes: Vec<&StepRecord> =
-        [run].into_iter().chain(lanes).flat_map(|r| &r.journal).filter(|s| s.name == ASKED && is_note(s)).collect();
+        [run].into_iter().chain(lanes).flat_map(|r| &r.journal).filter(|s| is_asked(s)).collect();
     notes.sort_by_key(|step| step.started_at);
     let all: Vec<String> = notes.into_iter().filter_map(Effect::of).map(|note| note.what).collect();
     if all.is_empty() {
