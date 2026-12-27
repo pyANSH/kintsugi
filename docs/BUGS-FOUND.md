@@ -132,6 +132,9 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
   there two of ten cost more than the traveller has. Whoever followed the README killed the leader, sent a trip and read
   "insufficient funds". The trips that `kin submit` makes up can now all be paid. The simulator keeps its mix.
   [`a_trip_without_an_input_can_be_paid`]
+- **`kin hunt --mutant` named a next command that failed.** It said `kin replay found.json`, but the installed `kin` has
+  no planted bugs and refuses such a file. It now prints the whole `cargo` command.
+  [`a_planted_bug_is_caught_or_not_in_this_build`]
 - **After an upgrade a running `kin lab` could break a node and not mend it.** It looked for its program under a name
   that now belonged to another file. [`a_lab_whose_program_was_replaced_can_still_mend`]
 

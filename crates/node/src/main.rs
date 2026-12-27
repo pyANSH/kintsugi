@@ -365,7 +365,12 @@ fn hunt(Hunt { seeds, minutes, from, mutant, threads, out }: Hunt) -> Result<Exi
         let shrunk = hunt::shrink(find);
         println!("shrunk: {shrunk}");
         fs::write(&out, serde_json::to_string_pretty(&shrunk.scenario)?)?;
-        println!("see it: kin replay {}", out.display());
+        // The installed kin has no planted bugs, so it cannot play this history again.
+        let kin = match mutant {
+            Some(_) => "cargo run --release -p kintsugi-node --features mutants --",
+            None => "kin",
+        };
+        println!("see it: {kin} replay {}", out.display());
     }
     Ok(if good { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }

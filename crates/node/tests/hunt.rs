@@ -32,7 +32,10 @@ fn a_planted_bug_is_caught_or_not_in_this_build() {
         assert!(!good && !replayed && story.contains("--features mutants"), "{story}");
         return;
     }
-    assert!(good && text.contains("submit_once is broken") && text.contains(&format!("kin replay {out}")), "{text}");
+    assert!(good && text.contains("submit_once is broken"), "{text}");
+    // The kin of somebody who reads this may be another one, without the planted bugs.
+    let again = format!("see it: cargo run --release -p kintsugi-node --features mutants -- replay {out}\n");
+    assert!(text.contains(&again), "{text}");
     assert!(!replayed && story.ends_with("A rule was broken.\n"), "{story}");
     let (replayed, story) = kin(&["replay", out]);
     assert!(!replayed && story.contains("submit_once"), "{story}");
