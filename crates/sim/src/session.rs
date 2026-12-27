@@ -94,7 +94,7 @@ impl Session {
         };
         let ask = self.ask.take()?;
         if let (Ask::Do(cmd), Heard::Done(reply)) = (&*ask, &heard) {
-            ctx.check.acknowledged(cmd, reply);
+            ctx.check.told(ctx.now, self.client, seq, cmd, reply);
         }
         Some((ask, heard))
     }

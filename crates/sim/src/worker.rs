@@ -75,6 +75,11 @@ impl Worker {
         Worker { id, agents, last: None, mind: None, starts: 0, paused_until: None, missed: Vec::new() }
     }
 
+    /// It is up, and can run every agent.
+    pub fn takes_anything(&self) -> bool {
+        self.mind.is_some() && self.paused_until.is_none() && self.agents.is_empty()
+    }
+
     pub fn start(&mut self, ctx: &mut Ctx) {
         if self.mind.is_some() {
             return;

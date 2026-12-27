@@ -21,6 +21,14 @@ fn the_correct_build_survives() {
     assert!(good && text.contains("Bowl 1 broke") && text.ends_with("No rule was broken.\n"), "{text}");
 }
 
+#[test]
+fn a_hunt_that_saw_nothing_is_no_success() {
+    for limit in [["--seeds", "0"], ["--minutes", "0"]] {
+        let (good, text) = kin(&["hunt", limit[0], limit[1], "--threads", "1"]);
+        assert!(!good && text.contains("this proves nothing"), "{text}");
+    }
+}
+
 /// The build of the whole workspace has the planted bugs, that of this package alone has not.
 #[test]
 fn a_planted_bug_is_caught_or_not_in_this_build() {

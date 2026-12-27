@@ -32,6 +32,8 @@ pub struct Nemesis {
     /// When the world may recover.
     ends: Micros,
     recovering: bool,
+    /// A minority stays down until the others have done all the work without it.
+    short: bool,
     /// Lab time is this much slower.
     scale: Micros,
 }
@@ -117,6 +119,7 @@ impl Nemesis {
             plans: vec![],
             ends: scale * rng.range(SECOND, 8 * SECOND),
             recovering: false,
+            short: false,
             scale,
             rng,
         };
@@ -128,11 +131,19 @@ impl Nemesis {
         let now = world.now();
         if self.recovering {
             world.run_until(now + 100 * MS);
-            return !world.is_settled();
+            if self.short && world.left().is_none() {
+                self.short = false;
+                world.repair();
+            }
+            return self.short || !world.is_settled();
         }
         if now >= self.ends {
             world.repair();
             self.recovering = true;
+            self.short = self.rng.chance(250_000);
+            if self.short {
+                self.leave_the_least(world);
+            }
             return true;
         }
         let planned = self.plans.iter().map(|(at, _)| *at).min().unwrap_or(self.ends);
@@ -151,6 +162,15 @@ impl Nemesis {
             }
         }
         true
+    }
+
+    /// As few nodes and workers as can do all the work.
+    fn leave_the_least(&mut self, world: &mut World) {
+        let nodes = world.ctx.nodes;
+        let first = self.rng.range(0, nodes.into()) as NodeId;
+        (0..nodes / 2).for_each(|n| world.act(Op::CrashNode { node: (first + n) % nodes, torn: false }));
+        // Worker 1 can run everything.
+        (2..=world.workers.len() as WorkerId).for_each(|worker| world.act(Op::CrashWorker { worker }));
     }
 
     fn plan(&mut self, at: Micros, op: Op) {

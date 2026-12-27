@@ -17,9 +17,11 @@ export const clock = us => {
 const BROKEN_RULE = {
   money_conserved: 'Money appeared from nowhere', durability: 'Called saved, but it is not', leader_completeness: 'A saved entry is gone', election_safety: 'Two bowls lead at once',
   read_linearizability: 'A bowl gave an old answer', submit_once: 'A job was lost or taken twice', state_machine_safety: 'Two bowls disagree', log_matching: 'Two bowls disagree',
-  journal_immutable: 'A finished step was changed', effect_recorded: 'The record is not what happened', epoch_monotonic: 'Two workers hold one ticket', convergence: 'The work got stuck',
+  journal_immutable: 'What was finished has changed', effect_recorded: 'The record is not what happened', epoch_monotonic: 'Two workers hold one ticket', convergence: 'The work got stuck',
   go_ahead: 'A worker without the job may go on', lease_exclusive: 'Two workers have one job', request_once: 'A request was done twice',
   timers_fire: 'An alarm did not ring', sleep_lasts: 'An agent woke up too early', no_orphans: 'An agent lost its helpers',
+  recorded_as_told: 'The journal holds something that nobody reported', own_answer: 'Somebody got the answer to another question',
+  right_agent: 'A worker got a job that it cannot do', budget_kept: 'The tokens were counted wrong',
 };
 /** The bowl (from 0) and the run a broken rule speaks of. */
 export function culprit(v) {

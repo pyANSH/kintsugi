@@ -2,16 +2,19 @@
 //!
 //! The checker believes nobody. It looks at what was written to the disks, what the services did, what each
 //! log entry changed when it was applied, and what clients were told, and keeps its own books on all of it.
+mod runs;
+
 use crate::op::Micros;
 use crate::services::{Outcome, Services};
 use crate::story::is_open;
 use crate::view::ViolationView;
 use crate::view_build::TAIL;
 use kintsugi_core::engine::{
-    ClientId, Command, Engine, Envelope, Epoch, Millis, Query, QueryReply, Reply, Run, RunId, RunStatus, StepKind,
-    StepState, WorkerId, RETAINED_RUNS,
+    ClientId, Command, Engine, Envelope, Epoch, Millis, Query, QueryReply, Reply, Run, RunId, StepState, WorkerId,
+    RETAINED_RUNS,
 };
 use kintsugi_core::raft::{Entry, Index, NodeId, Raft, Term};
+use runs::Book;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -39,8 +42,10 @@ pub struct Checker {
     runs: BTreeMap<RunId, Book>,
     /// The run each worker got last, unless it has asked for another since.
     held: BTreeMap<WorkerId, RunId>,
-    /// Signals that were delivered.
-    signals: BTreeSet<(ClientId, u64)>,
+    /// When waits are due, by engine time.
+    due: BTreeSet<(Millis, RunId)>,
+    /// The newest request of each client, and what was answered to it in the log.
+    answers: BTreeMap<ClientId, (u64, Vec<Arc<Reply>>)>,
     /// First effect of each step: what the caller was told.
     effects: BTreeMap<(RunId, u32), String>,
     seen_effects: usize,
@@ -48,22 +53,12 @@ pub struct Checker {
     told_keys: BTreeMap<String, RunId>,
     told_runs: BTreeMap<RunId, Known>,
 
-    /// When something was last finished or submitted, or a fault last ended.
+    /// When something was last finished or submitted, nothing was left to do, or a fault last ended.
     progress: Micros,
+    /// Since when something has been left to do and no fault has disturbed it.
+    toil: Micros,
     /// An index that had been decided by then.
     goal: (Micros, Index),
-}
-
-/// A run as the log made it.
-#[derive(Clone, Debug, Default)]
-struct Book {
-    epoch: Epoch,
-    worker: WorkerId,
-    /// The worker has it until then. 0: it has let go.
-    until: Millis,
-    signals: usize,
-    finished: Vec<Arc<Finished>>,
-    ended: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -106,12 +101,14 @@ impl Checker {
             keys: BTreeMap::new(),
             runs: BTreeMap::new(),
             held: BTreeMap::new(),
-            signals: BTreeSet::new(),
+            due: BTreeSet::new(),
+            answers: BTreeMap::new(),
             effects: BTreeMap::new(),
             seen_effects: 0,
             told_keys: BTreeMap::new(),
             told_runs: BTreeMap::new(),
             progress: 0,
+            toil: 0,
             goal: (0, 0),
         }
     }
@@ -255,122 +252,7 @@ impl Checker {
         });
     }
 
-    // ------------------------------------------------------------------------------------ the engine
-
-    /// The first replica has applied `env` and is in state `engine` now. `repeated`: it knew the request, so nothing
-    /// happened, and the reply is the old one.
-    pub fn applied(&mut self, now: Micros, env: &Envelope, reply: &Reply, engine: &Engine, repeated: bool) {
-        match (&env.cmd, reply) {
-            (Command::Submit { key, .. }, Reply::Submitted { run, .. }) => {
-                let known = *self.keys.entry(key.clone()).or_insert(*run);
-                self.require(known == *run, now, "submit_once", || {
-                    format!("`{key}` was submitted once and runs twice, as run {known} and as run {run}")
-                });
-                self.progress = now;
-            }
-            (Command::Poll { worker, .. } | Command::Claim { worker, .. }, Reply::Assigned(given)) => {
-                // Whoever asks for work gives back what it had.
-                let held = if repeated { None } else { self.held.remove(worker) };
-                if let Some(book) = held.and_then(|run| self.runs.get_mut(&run)) {
-                    book.until = 0;
-                }
-                if let Some(a) = given {
-                    self.handed_out(now, a.run, a.epoch, *worker, engine.clock());
-                }
-            }
-            (Command::StepBegin { run, epoch, seq, .. }, Reply::Proceed { .. } | Reply::InDoubt { .. }) => {
-                let holds = |r: &Run| r.epoch == *epoch && matches!(r.status, RunStatus::Leased { .. });
-                self.require(engine.run(*run).is_some_and(holds), now, "go_ahead", || {
-                    format!("run {run}, step {}: a worker may go on that no longer has the run", seq + 1)
-                });
-            }
-            (Command::Signal { run, .. }, Reply::Ok) => {
-                let sent = &mut self.runs.entry(*run).or_default().signals;
-                *sent += usize::from(self.signals.insert((env.client, env.seq)));
-                let (sent, known) = (*sent, engine.run(*run).map_or(0, |run| Known::of(run).signals));
-                self.require(known <= sent, now, "request_once", || {
-                    format!("run {run} has {known} signals, but only {sent} were sent")
-                });
-            }
-            _ => {}
-        }
-        let (clock, due) = (engine.clock(), engine.next_deadline());
-        self.require(due.is_none_or(|at| at >= clock), now, "timers_fire", || {
-            format!("it is {clock}, and what was due at {} has not happened", due.unwrap_or(0))
-        });
-        if let Some(run) = subject(&env.cmd, reply).and_then(|id| engine.run(id)) {
-            self.journal(now, run, engine);
-            // The last of its children wakes it.
-            if let Some(parent) = run.parent.filter(|_| !is_open(run)).and_then(|id| engine.run(id)) {
-                self.journal(now, parent, engine);
-            }
-        }
-    }
-
-    fn handed_out(&mut self, now: Micros, run: RunId, epoch: Epoch, worker: WorkerId, clock: Millis) {
-        let book = self.runs.entry(run).or_default();
-        let (last, holder, until) = (book.epoch, book.worker, book.until);
-        (book.epoch, book.worker) = (epoch, worker);
-        self.held.insert(worker, run);
-        let again = (epoch, worker) == (last, holder);
-        self.require(epoch > last || again, now, "epoch_monotonic", || {
-            format!("run {run} was handed out with epoch {epoch} after epoch {last}")
-        });
-        self.require(again || clock >= until, now, "lease_exclusive", || {
-            format!("run {run} was given to worker {worker} before the lease of worker {holder} was over")
-        });
-    }
-
-    /// Finished steps stay as they are and agree with what the services did.
-    fn journal(&mut self, now: Micros, run: &Run, engine: &Engine) {
-        let id = run.id;
-        let has_open_child = || engine.runs().any(|r| r.parent == Some(id) && is_open(r));
-        let book = self.runs.entry(id).or_default();
-        book.until = if let RunStatus::Leased { until, .. } = run.status { until } else { 0 };
-        let mut orphans = false;
-        if !is_open(run) && !book.ended {
-            book.ended = true;
-            self.progress = now;
-            orphans = has_open_child();
-        }
-        let finished = |k: usize| match run.journal.get(k) {
-            Some(step) => match &step.state {
-                StepState::Done(result) => Some((step, result)),
-                _ => None,
-            },
-            None => None,
-        };
-        let known = book.finished.len();
-        let changed = book.finished.iter().enumerate().position(|(k, old)| {
-            finished(k)
-                .is_none_or(|(step, result)| (&step.name, &step.input, result) != (&old.name, &old.input, &old.result))
-        });
-        let mut news = Vec::new();
-        let mut early = None;
-        for (step, result) in (known..).map_while(finished) {
-            let slept = step.ended_at.map(|end| end.saturating_sub(step.started_at));
-            if step.name == "sleep" && slept < step.input.parse().ok() {
-                early = Some(step.seq);
-            }
-            orphans |= step.name == "spawn" && has_open_child();
-            let (name, input, result) = (step.name.clone(), step.input.clone(), result.clone());
-            if matches!(step.kind, Some(StepKind::Keyed | StepKind::AtMostOnce)) {
-                news.push((step.seq, result.clone()));
-            }
-            book.finished.push(Arc::new(Finished { name, input, result }));
-            self.progress = now;
-        }
-        self.require(changed.is_none(), now, "journal_immutable", || {
-            format!("run {id}: the finished step {} was rewritten", changed.unwrap_or(0) + 1)
-        });
-        self.require(early.is_none(), now, "sleep_lasts", || {
-            format!("run {id}, step {}: it woke up too early", early.unwrap_or(0) + 1)
-        });
-        self.require(!orphans, now, "no_orphans", || format!("run {id} went on or ended without its sub-agents"));
-        for (seq, result) in news {
-            self.agree(now, id, seq, &result);
-        }
-    }
+    // ---------------------------------------------------------- the engine, together with `runs`
 
     /// The journalled result of a step against what happened in the world.
     fn agree(&mut self, now: Micros, run: RunId, seq: u32, journalled: &Outcome) {
@@ -411,8 +293,36 @@ impl Checker {
 
     // ----------------------------------------------------------------------------------- the clients
 
-    /// A client or worker got this answer. From now on every read has to show it.
-    pub fn acknowledged(&mut self, cmd: &Command, reply: &Reply) {
+    /// Remembers what the log answered. The answer to a repeated request may be another one: a permission that was
+    /// taken back.
+    fn answers(&mut self, env: &Envelope, reply: &Reply) {
+        if env.client == 0 {
+            return;
+        }
+        let (seq, replies) = self.answers.entry(env.client).or_default();
+        if env.seq > *seq {
+            (*seq, *replies) = (env.seq, vec![]);
+        }
+        if env.seq == *seq && !replies.iter().any(|known| **known == *reply) {
+            replies.push(Arc::new(reply.clone()));
+        }
+    }
+
+    /// A client or worker got this answer to its request `seq`.
+    pub fn told(&mut self, now: Micros, client: ClientId, seq: u64, cmd: &Command, reply: &Reply) {
+        let known = self.answers.get(&client).filter(|(newest, _)| *newest == seq);
+        let own = known.is_some_and(|(_, replies)| replies.iter().any(|known| **known == *reply));
+        // That there is nothing to do can be said without the log.
+        let idle = matches!((cmd, reply), (Command::Poll { .. }, Reply::Assigned(None)));
+        self.require(own || idle, now, "own_answer", || {
+            let run = subject(cmd, reply).map_or(String::new(), |run| format!(" about run {run}"));
+            format!("a request{run} got the answer to another one")
+        });
+        self.acknowledged(cmd, reply);
+    }
+
+    /// Whoever sent this got an answer. From now on every read has to show it.
+    fn acknowledged(&mut self, cmd: &Command, reply: &Reply) {
         if let (Command::Submit { key, .. }, Reply::Submitted { run, .. }) = (cmd, reply) {
             self.told_keys.entry(key.clone()).or_insert(*run);
             self.told_runs.entry(*run).or_default();
@@ -482,13 +392,17 @@ impl Checker {
 
     /// Something is broken on purpose, or was until now, so nothing has to move yet.
     pub fn disturbed(&mut self, now: Micros) {
-        self.progress = now;
+        (self.progress, self.toil) = (now, now);
+        self.incomplete(now);
+    }
+
+    /// Not all nodes are there, so they cannot all know the same yet.
+    pub fn incomplete(&mut self, now: Micros) {
         self.goal = (now, self.newest);
     }
 
-    /// All faults are gone. After `patience` without progress nothing may be left to do, and all nodes have
-    /// to know everything that was decided `patience` ago.
-    pub fn calm(&mut self, now: Micros, patience: Micros, applied: &[(NodeId, Index)], stuck: Option<RunId>) {
+    /// All faults are gone, so all nodes have to know everything that was decided `patience` ago.
+    pub fn complete(&mut self, now: Micros, patience: Micros, applied: &[(NodeId, Index)]) {
         if now >= self.goal.0 + patience {
             let goal = self.goal.1;
             for (id, applied) in applied {
@@ -498,11 +412,27 @@ impl Checker {
             }
             self.goal = (now, self.newest);
         }
-        if now >= self.progress + patience {
-            self.require(stuck.is_none(), now, "convergence", || {
-                format!("nothing is broken any more, but run {} does not move", stuck.unwrap_or(0))
-            });
+    }
+
+    /// No fault keeps the cluster from its work. `left` says what is not done yet. Something has to get done at least
+    /// every `patience`, and all of it within `bound`.
+    pub fn moving(&mut self, now: Micros, patience: Micros, bound: Micros, left: Option<String>) {
+        let Some(left) = left else {
+            (self.progress, self.toil) = (now, now);
+            return;
+        };
+        let stuck = now >= self.progress + patience;
+        let endless = now >= self.toil + bound;
+        let long = (now - self.toil) / 1_000_000;
+        self.require(!stuck, now, "convergence", || format!("nothing is in the way any more, but {left}"));
+        self.require(!endless || stuck, now, "convergence", || {
+            format!("after {long} s with nothing in the way, {left}")
+        });
+        if stuck {
             self.progress = now;
+        }
+        if endless {
+            self.toil = now;
         }
     }
 
@@ -590,24 +520,25 @@ mod tests {
         Entry { term, index, payload: Payload::Cmd(Envelope { client: 1, seq: index, now: 0, cmd }) }
     }
 
-    fn handed_out(checker: &mut Checker, worker: WorkerId, epoch: Epoch) {
-        let cmd = Command::Poll { worker, agents: vec![], lease_ms: 1 };
+    fn handed_out(checker: &mut Checker, worker: WorkerId, epoch: Epoch, repeated: bool) {
+        let cmd = Command::Poll { worker, agents: vec![], lease_ms: 0 };
         let (agent, input) = (String::new(), String::new());
         let a = Assignment { run: 1, epoch, agent, input, journal: vec![], lease_until: 0, tokens_left: 0 };
         let env = Envelope { client: 1, seq: 1, now: 0, cmd };
-        checker.applied(0, &env, &Reply::Assigned(Some(Box::new(a))), &Engine::default(), false);
+        checker.applied(0, &env, &Reply::Assigned(Some(Box::new(a))), &Engine::default(), repeated);
     }
 
     #[test]
     fn epochs_only_grow() {
         let mut checker = Checker::new(3);
-        handed_out(&mut checker, 1, 1);
+        handed_out(&mut checker, 1, 1, false);
         // The same answer again, because the first copy was lost.
-        handed_out(&mut checker, 1, 1);
-        handed_out(&mut checker, 2, 2);
+        handed_out(&mut checker, 1, 1, true);
+        handed_out(&mut checker, 2, 2, false);
         assert!(rules(&checker).is_empty());
-        handed_out(&mut checker, 3, 2);
-        handed_out(&mut checker, 1, 1);
+        handed_out(&mut checker, 3, 2, false);
+        // Not even the worker that has it may get it again without a new epoch.
+        handed_out(&mut checker, 3, 2, false);
         assert_eq!(rules(&checker), ["epoch_monotonic"; 2]);
     }
 
@@ -626,16 +557,27 @@ mod tests {
     #[test]
     fn a_calm_cluster_has_to_move() {
         let mut checker = Checker::new(3);
+        let left = || Some("run 1 does not move".to_owned());
         checker.disturbed(100);
-        checker.calm(149, 50, &[(0, 0)], Some(1));
+        checker.moving(149, 50, 500, left());
         assert!(rules(&checker).is_empty());
-        checker.calm(150, 50, &[(0, 0)], Some(1));
+        checker.moving(150, 50, 500, left());
         assert_eq!(rules(&checker), ["convergence"]);
         // A node that falls behind for good.
         assert!(checker.is_news(7));
-        checker.calm(200, 50, &[(0, 7), (1, 3)], None);
-        checker.calm(250, 50, &[(0, 7), (1, 3)], None);
+        checker.complete(200, 50, &[(0, 7), (1, 3)]);
+        checker.complete(250, 50, &[(0, 7), (1, 3)]);
         assert_eq!(rules(&checker), ["convergence"; 2]);
+    }
+
+    #[test]
+    fn work_that_goes_on_for_ever_is_stuck_too() {
+        let mut checker = Checker::new(3);
+        for now in (0..=600).step_by(10) {
+            checker.progress = now;
+            checker.moving(now, 50, 500, (now >= 50).then(|| "run 1 goes round in circles".to_owned()));
+        }
+        assert_eq!(checker.violations.iter().map(|v| v.at).collect::<Vec<_>>(), [540]);
     }
 
     #[test]

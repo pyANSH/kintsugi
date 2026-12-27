@@ -266,6 +266,31 @@ kept in `crates/sim/scenarios`.
   [`a_torn_write_leaves_a_clean_prefix`]
 - **Lost submissions were looked for only at the end.** Hunts in the page and replays stop earlier and missed them. The
   check now runs all the time.
+- **A cluster without a leader broke no rule.** Only runs that were in the engine could count as stuck. If no node ever
+  won an election, no submission got that far. A hunt then hung in its first universe, or ran out of time and called
+  0 universes a success. Now a leader, and an answer to every submission, are due like everything else. A universe has a
+  limit of time in which all its work has to be done, and a hunt without a finished universe fails.
+  [`a_cluster_that_never_has_a_leader_is_stuck`, `a_submission_without_an_answer_is_not_forgotten`,
+  `work_that_goes_on_for_ever_is_stuck_too`, `a_hunt_that_saw_nothing_is_no_success`]
+- **The checker did not see most thefts of a lease.** When a worker asked for work, the checker took the run it had last
+  as given back, even if another worker had that run by now. So it missed the usual thief, a worker that wakes up and
+  wants its old run back. It also believed what the engine said about the end of a lease, so a heartbeat that was
+  acknowledged but did not count went unnoticed. The checker now has its own record of what each worker was promised.
+  [`a_worker_that_lost_its_run_cannot_give_it_back_for_another`, `a_lease_lasts_as_long_as_was_promised`]
+- **Nobody compared the journal with what was reported.** A signal of another name could pass for an approval, a "no"
+  could be stored as "yes", half of a model answer or the result of a whole run could be lost, and a sub-agent that had
+  failed could count as a success. No rule was broken by any of this. The checker now brings a small model of each run
+  forward from the log and compares the two. [`a_run_holds_what_was_reported_and_nothing_else`,
+  `a_wait_ends_with_the_signal_it_was_for`, `a_parent_hears_what_became_of_its_children_in_their_order`,
+  `what_is_over_stays_as_it_is`]
+- **Several promises were kept by the code, but not checked.** An answer could have gone to the wrong caller. A command
+  under an old epoch could have had an effect, unless it began a step. A timeout could have ended too early, and a
+  worker could have got an agent that it cannot run. There are rules for all of them now.
+  [`an_answer_belongs_to_the_request`, `an_old_epoch_changes_nothing`, `a_wait_lasts_as_long_as_was_asked_for`,
+  `a_worker_gets_only_what_it_can_run`]
+- **Work had to go on only after everything was repaired.** A cluster that needs all of its nodes for a majority looked
+  healthy. Now the work also has to go on while a minority is down or cut off, and about every fourth universe ends like
+  that. [`a_minority_that_stays_down_is_no_excuse`, `work_goes_on_while_a_minority_is_down_and_links_are_cut`]
 
 ## Planted bugs
 

@@ -10,7 +10,7 @@ use crate::story::is_open;
 use crate::timing::Timing;
 use crate::view::{EventView, ViolationView};
 use crate::worker::Worker;
-use kintsugi_core::engine::{Engine, Run, RunId, RunStatus, StepState};
+use kintsugi_core::engine::{Engine, Run, RunStatus, StepState};
 use kintsugi_core::mutants::Mutants;
 use kintsugi_core::raft::Index;
 use kintsugi_core::rng::Rng;
@@ -151,6 +151,11 @@ impl World {
         self.ctx.timing.patience
     }
 
+    /// How long all of the work may take, once nothing is broken any more.
+    pub fn bound(&self) -> Micros {
+        self.patience() * (10 + self.submitted)
+    }
+
     pub fn violations(&self) -> &[ViolationView] {
         self.ctx.check.violations()
     }
@@ -193,8 +198,8 @@ impl World {
             self.run_until(last.at);
         }
         self.repair();
-        // The watch reports a cluster that is stuck, and every unfinished run is a bounded number of steps
-        // away from its end, so this loop ends.
+        // The watch reports a cluster that is stuck, and one that has not done all of its work within `bound`, so this
+        // loop ends.
         while self.violations().is_empty() && !self.is_settled() {
             self.run_until(self.ctx.now + WATCH_EVERY);
         }
@@ -226,12 +231,23 @@ impl World {
         self.is_calm()
             && self.scenario.ops.len() == self.done
             && first.applied >= self.ctx.check.newest()
-            && self.ctx.jobs.len() as u64 == self.submitted
-            && !first.engine.runs().any(|run| is_open(run) && !self.is_excused(run))
+            && self.left().is_none()
             && self
                 .nodes
                 .iter()
                 .all(|n| n.live.as_ref().is_some_and(|l| l.applied == first.applied && l.digest() == first.digest()))
+    }
+
+    /// What the cluster still owes somebody, in words. `None`: it has a leader, and all that was asked for is done.
+    pub fn left(&self) -> Option<String> {
+        if self.leader().is_none() {
+            return Some("nobody leads".into());
+        }
+        if (self.ctx.jobs.len() as u64) < self.submitted {
+            return Some("not every submission has an answer".into());
+        }
+        let run = self.latest_engine().runs().find(|run| is_open(run) && !self.is_excused(run))?;
+        Some(format!("run {} does not move", run.id))
     }
 
     // ------------------------------------------------------------------------------------------ events
@@ -406,23 +422,47 @@ impl World {
 
     /// The state of the most advanced replica that anybody can still ask.
     pub(crate) fn latest_engine(&self) -> &Arc<Engine> {
+        self.latest().1
+    }
+
+    /// The same, and the last entry it has seen.
+    fn latest(&self) -> (Index, &Arc<Engine>) {
         let live = self.nodes.iter().filter_map(|n| n.live.as_ref()).max_by_key(|l| l.applied);
         match live {
-            Some(live) if live.applied >= self.remembered.0 => &live.engine,
-            _ => &self.remembered.1,
+            Some(live) if live.applied >= self.remembered.0 => (live.applied, &live.engine),
+            _ => (self.remembered.0, &self.remembered.1),
         }
     }
 
     /// Nobody is down and nothing is cut, slow or lossy.
-    fn is_calm(&self) -> bool {
+    pub(crate) fn is_calm(&self) -> bool {
         let net = &self.ctx.net;
         net.cuts.is_empty()
             && net.faults == Faults::default()
             && self.nodes.iter().all(|n| n.live.is_some() && n.slow_fsync.is_none())
             && self.workers.iter().all(|w| w.mind.is_some() && w.paused_until.is_none())
-            && ![Service::Model, Service::Bank, Service::Mail]
-                .into_iter()
-                .any(|s| self.services.is_down(s, self.ctx.now))
+            && self.are_services_up()
+    }
+
+    fn are_services_up(&self) -> bool {
+        ![Service::Model, Service::Bank, Service::Mail].into_iter().any(|s| self.services.is_down(s, self.ctx.now))
+    }
+
+    /// Whatever is broken, the work has to go on: a majority is up, with good disks and nothing cut between any two of
+    /// them, and somebody is there to work.
+    fn can_go_on(&self) -> bool {
+        let net = &self.ctx.net;
+        let fit = |n: &&Node| n.live.is_some() && n.slow_fsync.is_none();
+        let hears = |a: &Node, b: &Node| !net.cuts.contains(&(a.id, b.id)) && !net.cuts.contains(&(b.id, a.id));
+        let is_whole = |group: &[&Node]| group.iter().all(|a| group.iter().all(|b| hears(a, b)));
+        let has_majority = self.nodes.iter().filter(fit).any(|center| {
+            let group: Vec<&Node> = self.nodes.iter().filter(fit).filter(|n| hears(center, n)).collect();
+            group.len() > self.nodes.len() / 2 && is_whole(&group)
+        });
+        has_majority
+            && net.faults == Faults::default()
+            && self.are_services_up()
+            && (self.workers.is_empty() || self.workers.iter().any(Worker::takes_anything))
     }
 
     /// Some runs wait for a person who may never come, or have nobody to work on them.
@@ -435,22 +475,119 @@ impl World {
 
     fn watch(&mut self) {
         self.ctx.after(WATCH_EVERY, Event::Watch);
-        if !self.is_calm() {
-            return self.ctx.check.disturbed(self.ctx.now);
+        let (now, patience) = (self.ctx.now, self.patience());
+        if self.is_calm() {
+            let live = || self.nodes.iter().filter_map(|n| n.live.as_ref().map(|live| (n.id, live)));
+            let applied: Vec<_> = live().map(|(id, live)| (id, live.applied)).collect();
+            for (id, live) in live() {
+                self.ctx.check.digest(now, id, live.applied, live.digest());
+            }
+            self.ctx.check.complete(now, patience, &applied);
+        } else {
+            self.ctx.check.incomplete(now);
         }
-        for (id, live) in self.nodes.iter().filter_map(|n| n.live.as_ref().map(|live| (n.id, live))) {
-            self.ctx.check.digest(self.ctx.now, id, live.applied, live.digest());
+        if self.can_go_on() {
+            let (bound, left) = (self.bound(), self.left());
+            self.ctx.check.moving(now, patience, bound, left);
+        } else {
+            self.ctx.check.disturbed(now);
         }
-        let stuck: Option<RunId> =
-            self.latest_engine().runs().find(|run| is_open(run) && !self.is_excused(run)).map(|run| run.id);
-        let applied: Vec<_> =
-            self.nodes.iter().filter_map(|n| n.live.as_ref().map(|live| (n.id, live.applied))).collect();
-        self.ctx.check.calm(self.ctx.now, self.ctx.timing.patience, &applied, stuck);
-        let engine = self.latest_engine().clone();
-        self.ctx.check.kept(self.ctx.now, &engine);
+        let (index, engine) = self.latest();
+        let engine = engine.clone();
+        self.ctx.check.sweep(now, index, &engine);
+        self.ctx.check.kept(now, &engine);
     }
 }
 
 fn find(workers: &mut [Worker], id: u64) -> Option<&mut Worker> {
     workers.iter_mut().find(|w| w.id == id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::op::Pace;
+
+    fn world(load: u32) -> World {
+        let (timing, mutants, ops) = (Pace::Fast, vec![], vec![]);
+        World::new(Scenario { seed: 1, nodes: 3, workers: 2, load, auto_approve: true, timing, mutants, ops })
+    }
+
+    /// From its next start on no node ever stands for election.
+    fn never_elect(world: &mut World) {
+        world.ctx.timing.election_ticks = 1_000_000;
+        (0..3).for_each(|node| world.act(Op::CrashNode { node, torn: false }));
+    }
+
+    fn first_text(world: &World) -> Option<&str> {
+        world.violations().first().map(|v| v.text.as_str())
+    }
+
+    #[test]
+    fn a_cluster_that_never_has_a_leader_is_stuck() {
+        for down in [0, 1] {
+            let mut world = world(3);
+            never_elect(&mut world);
+            (down..3).for_each(|node| world.act(Op::RestartNode { node }));
+            world.run_until(2 * world.patience());
+            assert_eq!(first_text(&world), Some("nothing is in the way any more, but nobody leads"), "{down}");
+        }
+    }
+
+    #[test]
+    fn a_submission_without_an_answer_is_not_forgotten() {
+        let mut world = world(0);
+        world.run_until(1_000_000);
+        assert_eq!(world.left(), None);
+        world.submitted += 1;
+        world.run_until(2 * world.patience());
+        assert_eq!(first_text(&world), Some("nothing is in the way any more, but not every submission has an answer"));
+    }
+
+    #[test]
+    fn a_minority_that_stays_down_is_no_excuse() {
+        let mut world = world(6);
+        world.act(Op::CrashNode { node: 0, torn: false });
+        world.act(Op::CrashWorker { worker: 2 });
+        assert!(world.can_go_on() && !world.is_calm());
+        world.run_until(world.patience());
+        assert_eq!((world.left(), world.violations()), (None, &[][..]));
+        world.act(Op::CutLink { from: 1, to: 2 });
+        assert!(!world.can_go_on());
+        world.act(Op::RestartNode { node: 0 });
+        // Bowl 1 hears both, but there is no majority in which all hear each other.
+        assert!(world.can_go_on());
+        world.act(Op::CutLink { from: 2, to: 0 });
+        world.act(Op::CrashWorker { worker: 1 });
+        assert!(!world.can_go_on());
+    }
+
+    /// The rule has to be right about the correct build too, whichever links stay cut. `SEEDS=3000` for more.
+    #[test]
+    fn work_goes_on_while_a_minority_is_down_and_links_are_cut() {
+        let seeds: u64 = std::env::var("SEEDS").map_or(60, |n| n.parse().unwrap());
+        let mut held_back = 0;
+        for seed in 1..=seeds {
+            let mut rng = Rng::new(seed);
+            let nodes = [3, 5, 7][rng.range(0, 3) as usize];
+            let mut world = World::new(Scenario { seed, nodes, load: 8, ..world(0).history() });
+            world.run_until(rng.range(0, 1_500_000));
+            for _ in 0..rng.range(1, 7) {
+                let mut node = || rng.range(0, nodes.into()) as u8;
+                let (from, to) = (node(), node());
+                let crash = rng.chance(300_000);
+                let op = if crash { Op::CrashNode { node: from, torn: true } } else { Op::CutLink { from, to } };
+                let before = world.clone();
+                world.act(op);
+                if !world.can_go_on() {
+                    world = before;
+                }
+            }
+            held_back += u32::from(!world.is_calm());
+            world.run_until(world.now() + 2 * world.patience());
+            assert_eq!(world.violations(), [], "seed {seed}");
+            assert_eq!(world.left(), None, "seed {seed}");
+        }
+        assert!(u64::from(held_back) > seeds / 2);
+    }
 }

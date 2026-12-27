@@ -367,7 +367,7 @@ fn hunt(Hunt { seeds, minutes, from, mutant, threads, out }: Hunt) -> Result<Exi
     let report = hunt::on_threads(quarry, threads.into(), limit, |seen| eprint!("\r{seen} universes "));
     eprintln!();
     tell!("{report}");
-    let good = report.find.is_some() == mutant.is_some();
+    let good = if mutant.is_some() { report.find.is_some() } else { report.is_clean() };
     if let Some(find) = report.find {
         let shrunk = hunt::shrink(find);
         tell!("shrunk: {shrunk}");
@@ -394,6 +394,9 @@ fn replay(file: &Path) -> Result<ExitCode> {
         println!("{:>9.3} s  {}", event.at as f64 / 1e6, event.text);
     }
     let good = world.violations().is_empty();
+    if let Some(left) = world.left().filter(|_| good) {
+        println!("The work was not done at the end: {left}.");
+    }
     println!("{}", if good { "No rule was broken." } else { "A rule was broken." });
     Ok(if good { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }

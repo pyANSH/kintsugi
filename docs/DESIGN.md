@@ -101,15 +101,44 @@ missing journal visible.
 
 ### Rules checked, all the time
 
-`election_safety` one leader per term. `log_matching`. `leader_completeness`. `state_machine_safety` same digest at the
-same applied index on all nodes. `durability` acknowledged commits exist on a majority of disks. `read_linearizability`
-every read reflects each write acknowledged before it began. `submit_once` one run per key; an acknowledged submit is
-never lost. `journal_immutable`. `effect_once` at most one effect per (run, step) at bank and mail. `effect_recorded`
-an effect's journalled result is the one the service gave. `money_conserved`. `epoch_monotonic`. `convergence` after
-faults stop and everything restarts, all runs end within a bound and all nodes agree. `lease_exclusive` a run changes
-hands only when its lease is over. `go_ahead` only the worker that holds a run may begin a step. `request_once` a repeated
-request does nothing twice. `timers_fire` and `sleep_lasts` alarms ring, and not too early. `no_orphans` a run neither
-goes on nor ends while one of its sub-agents is open.
+The log and the nodes:
+
+- `election_safety` one leader per term. `log_matching`. `leader_completeness`. `state_machine_safety` same digest at
+  the same applied index on all nodes. `durability` acknowledged commits exist on a majority of disks.
+
+What clients and workers are told:
+
+- `read_linearizability` every read reflects each write acknowledged before it began.
+- `submit_once` one run per key, and it is the job that was submitted; an acknowledged submit is never lost.
+- `own_answer` whoever asks gets the answer that the log gave to this very request.
+- `right_agent` a worker gets only runs of agents that it can run.
+
+What a run holds. The checker brings a small model of each run forward from the commands in the log and the answers to
+them, and compares the run with it (`sim/src/check/runs.rs`):
+
+- `recorded_as_told` the journal has the steps that were begun and nothing else. A finished step holds what its worker
+  reported, the payload of a signal of that name that was sent to this run, or what became of its sub-agents, in the
+  order in which they were asked for. A run ends with the result that was reported.
+- `journal_immutable` a finished step stays as it is, and so does the end of a run.
+- `effect_once` at most one effect per (run, step) at bank and mail. `effect_recorded` an effect's journalled result is
+  the one the service gave. `money_conserved`.
+- `request_once` a repeated request does nothing twice, and no signal gets lost: the run keeps exactly those that were
+  sent and not delivered yet.
+- `budget_kept` a run counts the tokens that were reported. It pauses when its budget is used up, and not before.
+- `no_orphans` a run neither goes on nor ends while one of its sub-agents is open.
+
+Who may act, and when:
+
+- `go_ahead` a command from a worker counts only while that worker holds the run. `epoch_monotonic`.
+- `lease_exclusive` a run stays with its worker for as long as the worker was promised, and changes hands only then.
+- `timers_fire` and `sleep_lasts` a sleep, a timeout and the pause before the next attempt end when they are due,
+  neither later nor earlier.
+
+That work gets done:
+
+- `convergence` once no fault is in the way any more, there is a leader, every submission gets its answer and all runs
+  end, within a bound, and something gets done all the time until then. A minority that is down or cut off is no excuse,
+  as long as one worker is up that can run everything. Once everybody is back, all nodes agree.
 
 ### Hunter
 
@@ -124,6 +153,9 @@ runs the same hunter in slices.
 - Some bugs need a coincidence that chance does not bring. So most opponents watch the world and wait for a moment:
   a step that begins, a new leader, a voter whom two candidates ask, an old entry that spreads without one of the new term
   (figure 8 of the Raft paper). They do not know which bug is planted, and the correct build faces the same ones.
+- When the faults are over, about every fourth universe has to finish its work while a minority of the nodes stays down,
+  with a single worker. The others come back after that.
+- A hunt that has not played a single universe to its end is no success, and says so.
 - The lowest seed that breaks a rule wins, so the answer does not depend on the number of threads.
 - `sim/scenarios` has the shrunk history of every mutant, and of every violation in the correct build. A test plays all.
   What was found is in [BUGS-FOUND.md](BUGS-FOUND.md).

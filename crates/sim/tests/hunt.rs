@@ -101,6 +101,14 @@ fn the_correct_build_survives() {
 }
 
 #[test]
+fn a_hunt_that_saw_nothing_proves_nothing() {
+    let nothing = hunt(None, 1, 0, 1);
+    assert!(nothing.find.is_none() && !nothing.is_clean());
+    assert!(nothing.to_string().ends_with("no universe was played to its end, so this proves nothing"), "{nothing}");
+    assert!(hunt(None, 1, 1, 1).is_clean());
+}
+
+#[test]
 fn the_answer_depends_neither_on_threads_nor_on_slices() {
     let quarry = Quarry { mutant: Some(Mutant::BlindRetry), from: 1, seeds: 1_000 };
     let one = hunt(quarry.mutant, quarry.from, quarry.seeds, 1);

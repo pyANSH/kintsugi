@@ -118,6 +118,13 @@ pub struct Report {
     pub find: Option<Find>,
 }
 
+impl Report {
+    /// Nothing was found, and something was looked at.
+    pub fn is_clean(&self) -> bool {
+        self.find.is_none() && self.seeds > 0
+    }
+}
+
 /// Hunts on several threads until something is found, all seeds were looked at, or `limit` is over. Of several finds
 /// the one with the lowest seed counts, so the answer does not depend on the number of threads. `news` is called about
 /// once a second with the seeds looked at so far.
@@ -181,8 +188,11 @@ pub fn shrink(find: Find) -> Find {
 pub fn replay(scenario: Scenario) -> World {
     let last = scenario.ops.iter().map(|op| op.at).max().unwrap_or(0);
     let mut world = World::new(scenario);
-    let (soon, end) = (last + world.patience() / 4, last + 3 * world.patience());
-    while world.violations().is_empty() && world.now() < end && !(world.now() > soon && world.is_settled()) {
+    let soon = last + world.patience() / 4;
+    // What is still broken may stay so for ever. Otherwise the watch says when it takes too long.
+    let end =
+        |world: &World| last + if world.is_calm() { world.bound() + world.patience() } else { 3 * world.patience() };
+    while world.violations().is_empty() && world.now() < end(&world) && !(world.now() > soon && world.is_settled()) {
         world.run_until(world.now() + 100_000);
     }
     world
@@ -194,6 +204,7 @@ impl fmt::Display for Report {
         writeln!(f, "{} universes, {hours:.1} simulated hours, {:.1} s", self.seeds, self.took.as_secs_f64())?;
         match &self.find {
             Some(find) => write!(f, "found: {find}"),
+            None if self.seeds == 0 => write!(f, "no universe was played to its end, so this proves nothing"),
             None => write!(f, "no rule was broken"),
         }
     }
