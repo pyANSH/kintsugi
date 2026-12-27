@@ -157,6 +157,10 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
   folder that counts only if it is no link, belongs to the user, and nobody else can write to it. Without such a
   folder the hook tries the store every time and warns every time. [`nobody_else_can_switch_the_journal_off`,
   `a_hook_without_a_folder_of_its_own_tries_and_warns_every_time`, `only_a_folder_that_is_ours_alone_is_our_own`]
+- **`kin run --take` took a job from a session at work.** The right to take the job was meant for the start, but it
+  outlasted a wait for an approval, however long that was. Then `kin run` took the job from the session that had been
+  asked and had gone on. The first wait of any kind now ends that right.
+  [`the_right_to_take_a_job_ends_with_the_first_wait`]
 - **Two sessions were both told that they had started a job.** They had opened the same new key at the same moment, and
   only the plan of the first one counted. The second is now told that the job exists. There is no test for this one.
 - **One yes approved everything that was asked after it.** `job_wait` took the last step of the job for the wait that it

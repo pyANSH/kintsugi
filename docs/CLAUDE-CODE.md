@@ -60,7 +60,8 @@ writes to. It does not survive a restart of the computer, but the job does: the 
 
 In a session with the tools below you can also say *let this job go on alone*, and Claude runs that command. If a session has
 the job open, `kin run` waits until that session has ended, before each session that it starts and after each approval. With
-`--take` it takes the job over at once, but only at its own start.
+`--take` it takes the job over at once, but only at its own start. The first wait of any kind ends that right: whoever
+has the job open after an approval goes on with it.
 
 While it waits it puts up with a store that is away and with a `kin` that was built again. Ctrl-Z stops it like any program, and it
 closes the store first, so that other sessions are not locked out.

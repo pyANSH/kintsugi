@@ -1495,6 +1495,30 @@ fn after_an_approval_a_session_that_has_the_job_open_goes_first() {
     assert_eq!(fs::read_to_string(dir.0.join("calls")).unwrap(), "x\n");
 }
 
+/// Whoever was asked for the approval goes on after it, however long that took.
+#[test]
+fn the_right_to_take_a_job_ends_with_the_first_wait() {
+    let dir = Folder::new();
+    let mut chat = Session::start(&dir.0);
+    chat.open("k");
+    has(chat.call("job_wait", json!({ "job": "1.1", "for": "approval" })).unwrap(), &["Waiting for a person"]);
+    let said = dir.0.join("said");
+    let mut kin = kin_run_command(&dir.0, &["--take"], r#"hook Stop '"last_assistant_message":"JOB DONE"'"#);
+    kin.args(["--", "the goal"]).stdout(Stdio::piped()).stderr(fs::File::create(&said).unwrap());
+    let kin = kin.spawn().unwrap();
+    until("the wait", || fs::read_to_string(&said).unwrap().contains("waiting for a person"));
+    let answer = Command::new(KIN).args(["signal", "--data"]).arg(&dir.0).args(["1", "approve:0", "yes"]).output();
+    assert!(answer.unwrap().status.success());
+    std::thread::sleep(Duration::from_secs(5));
+    let step = chat.begin("1.1", "deploy", "once");
+    let end = chat.end("1.1", 1, "deployed");
+    let _ = chat.call("job_close", json!({ "job": "1.1", "result": "by the chat" }));
+    let out = kin.wait_with_output().unwrap();
+    assert_eq!((step.as_str(), out.stdout.as_slice()), ("Go: step 1.", &b"by the chat\n"[..]), "{end}");
+    has(fs::read_to_string(&said).unwrap(), &["a session is at work"]);
+    assert!(!dir.0.join("prompt").exists());
+}
+
 /// Without `kin mcp` nobody renews the lease while a command takes long.
 #[test]
 fn kin_run_waits_for_a_session_that_has_only_the_hooks() {

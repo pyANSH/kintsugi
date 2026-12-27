@@ -49,7 +49,8 @@ pub struct Args {
     /// Go on in the background, so that the terminal or the chat can be closed. Includes --wait
     #[arg(long)]
     pub background: bool,
-    /// Take the job from the session that has it now, which must have stopped working on it
+    /// Take the job from the session that has it now, which must have stopped working on it. This
+    /// counts only until `kin run` has to wait for something
     #[arg(long)]
     pub take: bool,
     /// How many milliseconds a minute of waiting for a limit has, for tests
@@ -154,10 +155,11 @@ async fn drive(args: Args, home: Option<&Home>, stage: &Stage) -> Result<ExitCod
 
     // In a row, without a finished step in between.
     let (mut restarts, mut refusals, mut done_before) = (0, 0, 0);
+    // Ends with the first wait, however short: who has the job after that may be at work on it.
     let mut take = args.take;
     let mut seen = Session::default();
     loop {
-        let job = look(&mut journal, &args.key).await?;
+        let job = look(&mut journal, &args.key, &mut take).await?;
         if let Some(run) = &job {
             is_same_job(&journal, run, goal)?;
         }
@@ -203,7 +205,8 @@ async fn drive(args: Args, home: Option<&Home>, stage: &Stage) -> Result<ExitCod
             }
             seen.tell_wait(&journal.store, run);
             // Costs nothing: no session is open meanwhile.
-            while look(&mut journal, &args.key).await?.is_some_and(|run| run.status == RunStatus::Waiting) {
+            take = false;
+            while look(&mut journal, &args.key, &mut take).await?.is_some_and(|run| run.status == RunStatus::Waiting) {
                 sleep(Duration::from_secs(1)).await;
             }
             sleep(AFTER_YOU).await;
@@ -214,7 +217,7 @@ async fn drive(args: Args, home: Option<&Home>, stage: &Stage) -> Result<ExitCod
         if !take && job.as_ref().is_some_and(|run| is_busy(&journal, run)) {
             say("a session is at work on this job, or was within the last minute. Waiting for it to end. --take would \
                  take the job from it");
-            while look(&mut journal, &args.key).await?.is_some_and(|run| is_busy(&journal, &run)) {
+            while look(&mut journal, &args.key, &mut take).await?.is_some_and(|run| is_busy(&journal, &run)) {
                 sleep(Duration::from_secs(1)).await;
             }
             seen = Session::default();
@@ -232,8 +235,8 @@ async fn drive(args: Args, home: Option<&Home>, stage: &Stage) -> Result<ExitCod
         // `None`: another session was quicker, or the store is away.
         if let Some(status) = seen.run(&args, goal, options, &mut journal, take, stage).await? {
             say(&format!("claude ended ({status}){}", seen.usage));
-            take = false;
         }
+        take = false;
         if stage.over.load(Relaxed) {
             return Err("stopped".into());
         }
@@ -303,8 +306,8 @@ async fn detach(args: &Args, home: Option<&Home>) -> Result<ExitCode> {
 }
 
 /// The job as it is now. The store may be away for a while, as when a cluster has lost its majority or another process
-/// that has the store open is stopped: then this asks until it is back.
-async fn look(journal: &mut Journal, key: &str) -> Result<Option<Run>> {
+/// that has the store open is stopped: then this asks until it is back, and `take` ends as with any wait.
+async fn look(journal: &mut Journal, key: &str, take: &mut bool) -> Result<Option<Run>> {
     let mut told = false;
     loop {
         match journal.look(key).await {
@@ -315,6 +318,7 @@ async fn look(journal: &mut Journal, key: &str) -> Result<Option<Run>> {
             Err(No::Down(_)) => {}
             job => return Ok(job?),
         }
+        *take = false;
         sleep(Duration::from_secs(1)).await;
     }
 }
