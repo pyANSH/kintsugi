@@ -12,8 +12,10 @@
 use crate::client::Client;
 use crate::cluster::{vitality, Cluster, Home};
 use crate::ledger::{Audit, Event};
+use crate::proof::{Caller, LEDGER};
 use crate::server::{vitals, Status};
 use axum::extract::State;
+use axum::http::Method;
 use axum::response::sse::{self, KeepAlive, Sse};
 use axum::routing::get;
 use axum::Router;
@@ -89,9 +91,9 @@ struct Watcher {
     client: Client,
     /// Asks single nodes, while `client` is busy.
     nodes_only: Arc<Client>,
-    http: reqwest::Client,
+    /// For the ledger.
+    caller: Caller,
     ledger: String,
-    token: String,
     nodes: Vec<NodeId>,
     home: Option<Home>,
     born: Instant,
@@ -132,12 +134,12 @@ enum Life {
 
 impl Watcher {
     fn new(cluster: &Cluster, token: &str, home: Option<Home>) -> Watcher {
+        let http = reqwest::Client::builder().no_proxy().build().expect("no files involved");
         Watcher {
             client: Client::new(cluster, token).patience(TIMEOUT),
             nodes_only: Arc::new(Client::new(cluster, token)),
-            http: reqwest::Client::builder().no_proxy().timeout(TIMEOUT).build().expect("no files involved"),
+            caller: Caller::new(http, token),
             ledger: cluster.ledger.clone(),
-            token: token.to_owned(),
             nodes: cluster.nodes.iter().map(|m| m.id).collect(),
             home,
             born: Instant::now(),
@@ -160,7 +162,7 @@ impl Watcher {
             let runs = self.client.runs(RUNS).await.ok();
             let audit = if audited.is_none_or(|at| at.elapsed() > AUDIT_EVERY) {
                 audited = Some(Instant::now());
-                Some(self.audit().await.ok())
+                Some(self.audit().await)
             } else {
                 None
             };
@@ -207,9 +209,9 @@ impl Watcher {
         (self.nodes.iter().map(node).collect(), found.iter().filter_map(worker).collect())
     }
 
-    async fn audit(&self) -> reqwest::Result<Audit> {
-        let request = self.http.get(format!("http://{}/audit", self.ledger)).bearer_auth(&self.token);
-        request.send().await?.error_for_status()?.json().await
+    async fn audit(&self) -> Option<Audit> {
+        let said = self.caller.ask(LEDGER, &self.ledger, (Method::GET, "/audit"), Vec::new(), TIMEOUT).await.ok()?;
+        serde_json::from_slice(&said.body).ok()
     }
 }
 

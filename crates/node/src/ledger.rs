@@ -11,15 +11,17 @@
 //! | `GET /` | nothing, which says that the ledger has read its file |
 //! | `GET /audit` | everything that ever happened, in order, and the balances |
 //!
-//! All of them want `authorization: Bearer <token>`, the token of the cluster: step keys such as `r1/s0` repeat in
-//! every cluster, and one must not find the answers of another.
+//! All of them want a proof that the caller knows the token of the cluster, see [`crate::proof`], or the token itself
+//! as `authorization: Bearer <token>`: step keys such as `r1/s0` repeat in every cluster, and one must not find the
+//! answers of another.
 //!
 //! Status 409: fenced off. 422: the request contradicts an earlier one. 503: the disk failed, and the process ends.
 use crate::crc::crc32c;
 use crate::http;
 use crate::local::random;
+use crate::proof::{Caller, LEDGER};
 use axum::extract::{Request, State};
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -390,7 +392,7 @@ pub async fn serve(listener: TcpListener, ledger: Ledger, token: &str, slow_ms: 
         .with_state(desk.clone())
         .layer(middleware::from_fn(answer_late));
     tokio::select! {
-        never = http::serve(listener, http::members_only(router, token)) => match never {},
+        never = http::serve(listener, http::members_only(router, token, LEDGER)) => match never {},
         () = desk.broken.notified() => {}
     }
     let ledger = desk.ledger.lock().expect("a request panicked");
@@ -399,9 +401,9 @@ pub async fn serve(listener: TcpListener, ledger: Ledger, token: &str, slow_ms: 
 
 /// Whether the ledger at this address has read its file and is that of the cluster with this token.
 pub async fn answers(address: &str, token: &str, patience: Duration) -> bool {
-    let http = reqwest::Client::builder().no_proxy().timeout(patience).build().expect("no TLS and no files involved");
-    let answer = http.get(format!("http://{address}/")).bearer_auth(token).send().await;
-    answer.is_ok_and(|a| a.status().is_success())
+    let http = reqwest::Client::builder().no_proxy().build().expect("no TLS and no files involved");
+    let answer = Caller::new(http, token).ask(LEDGER, address, (Method::GET, "/"), Vec::new(), patience).await;
+    answer.is_ok_and(|said| said.status.is_success())
 }
 
 /// On a blocking thread, because of the fsync, and so that a caller that hangs up cannot stop it half way.

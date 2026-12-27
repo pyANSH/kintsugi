@@ -132,8 +132,15 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
   the head. [`half_a_request_does_not_keep_its_place`]
 - **Idle workers waited more than 20 s for a frozen leader** that could not answer them. A request for work now ends
   after 2 s, and the next one finds the new leader. [`idle_workers_soon_leave_a_leader_that_is_frozen`]
-- **The id of the cluster was readable by everybody on the machine**, and it is enough to write into the log.
-  [`files_are_for_the_owner_only`]
+- **The id of the cluster was readable by everybody on the machine**, and at that time it was enough to write into the
+  log. [`files_are_for_the_owner_only`]
+- **Whoever listened on the port of a dead node was given the token and the id of the cluster.** Any user of the machine
+  can do that after a `kill -9`. The node that led sent the id, `kin status` sent the token, and with one of them a
+  stranger could write into the log. A false answer was believed as well: a listener could say that a job was submitted,
+  or a payment made. Requests, answers and connections between nodes now carry a proof that the sender knows the token,
+  and never the token itself. [`whoever_listens_for_a_dead_node_is_not_given_the_token`,
+  `the_id_of_the_cluster_does_not_make_a_peer`, `a_stranger_is_not_taken_for_the_ledger`,
+  `a_request_counts_once_and_only_where_it_was_meant_to_go`]
 - **`kin up` promised too much and gave up too late.** It called a start a success although the ledger had refused its
   file, and it kept ports for good on which nobody may listen.
   [`a_ledger_that_refuses_its_file_is_not_called_a_success`, `ports_that_can_never_work_are_not_kept`]

@@ -7,7 +7,7 @@
 //!
 //! For the lab, a node can be told to refuse others: a cut network, made on purpose.
 use crate::cluster::Cluster;
-use crate::wire;
+use crate::wire::{self, Me};
 use kintsugi_core::raft::{Msg, NodeId};
 use socket2::{SockRef, TcpKeepalive};
 use std::collections::BTreeSet;
@@ -67,12 +67,12 @@ pub struct Peers {
 }
 
 impl Peers {
-    pub fn connect(cluster: &Cluster, me: NodeId, refused: Refused) -> Peers {
-        let others = cluster.nodes.iter().filter(|m| m.id != me);
+    pub fn connect(cluster: &Cluster, my: &Me, refused: Refused) -> Peers {
+        let others = cluster.nodes.iter().filter(|m| m.id != my.id);
         let ways = others
             .map(|m| {
                 let (queue, parcels) = mpsc::channel(QUEUE);
-                tokio::spawn(talk(m.peer.clone(), cluster.id, me, m.id, parcels));
+                tokio::spawn(talk(m.peer.clone(), my.clone(), m.id, parcels));
                 Way { to: m.id, queue, snapshot: Arc::new(Semaphore::new(1)) }
             })
             .collect();
@@ -99,10 +99,10 @@ impl Peers {
     }
 }
 
-async fn talk(address: String, cluster: u64, me: NodeId, to: NodeId, mut queue: mpsc::Receiver<Parcel>) {
+async fn talk(address: String, my: Me, to: NodeId, mut queue: mpsc::Receiver<Parcel>) {
     let mut pause = RETRY.0;
     while !queue.is_closed() {
-        if let Ok(mut stream) = dial(&address, cluster, me, to).await {
+        if let Ok(mut stream) = dial(&address, &my, to).await {
             pause = RETRY.0;
             // What was queued while nobody listened is out of date.
             while queue.try_recv().is_ok() {}
@@ -135,22 +135,17 @@ pub(crate) fn notice_death(stream: &TcpStream, after: Duration) -> Result<()> {
     socket.set_tcp_keepalive(&TcpKeepalive::new().with_time(after).with_interval(after))
 }
 
-async fn dial(address: &str, cluster: u64, me: NodeId, to: NodeId) -> Result<TcpStream> {
+async fn dial(address: &str, my: &Me, to: NodeId) -> Result<TcpStream> {
     let mut stream = timeout(CONNECT_TIMEOUT, TcpStream::connect(address)).await??;
     stream.set_nodelay(true)?;
     notice_death(&stream, DEAD_AFTER)?;
-    wire::dial(&mut stream, cluster, me, to).await?;
+    wire::dial(&mut stream, my, to).await?;
     Ok(stream)
 }
 
 /// The way in. Never returns.
-pub async fn listen(
-    listener: TcpListener,
-    cluster: u64,
-    me: NodeId,
-    inbox: mpsc::Sender<(NodeId, Msg)>,
-    refused: Refused,
-) {
+pub async fn listen(listener: TcpListener, my: Me, inbox: mpsc::Sender<(NodeId, Msg)>, refused: Refused) {
+    let my = Arc::new(my);
     let room = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     loop {
         let Ok(seat) = room.clone().acquire_owned().await else { return };
@@ -159,10 +154,10 @@ pub async fn listen(
             sleep(RETRY.0).await;
             continue;
         };
-        let (inbox, refused) = (inbox.clone(), refused.clone());
+        let (my, inbox, refused) = (my.clone(), inbox.clone(), refused.clone());
         tokio::spawn(async move {
             let _seat = seat;
-            if let Err(e) = hear(&mut stream, cluster, me, inbox, refused).await {
+            if let Err(e) = hear(&mut stream, &my, inbox, refused).await {
                 if e.kind() == ErrorKind::InvalidData {
                     eprintln!("dropped a connection to the peer port: {e}");
                 }
@@ -171,15 +166,9 @@ pub async fn listen(
     }
 }
 
-async fn hear(
-    stream: &mut TcpStream,
-    cluster: u64,
-    me: NodeId,
-    inbox: mpsc::Sender<(NodeId, Msg)>,
-    refused: Refused,
-) -> Result<()> {
+async fn hear(stream: &mut TcpStream, my: &Me, inbox: mpsc::Sender<(NodeId, Msg)>, refused: Refused) -> Result<()> {
     notice_death(stream, DEAD_AFTER)?;
-    let from = wire::accept(stream, cluster, me).await?;
+    let from = wire::accept(stream, my).await?;
     while let Some(msg) = wire::read_frame(stream, wire::MAX_FRAME).await? {
         if !refused.has(from) && inbox.send((from, msg)).await.is_err() {
             break;
@@ -191,23 +180,27 @@ async fn hear(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cluster::Member;
+    use crate::cluster;
     use kintsugi_core::engine::Engine;
     use kintsugi_core::raft::Snapshot;
     use tokio::time::Instant;
+
+    fn node(id: NodeId) -> Me {
+        Me { cluster: 7, token: "secret".into(), id }
+    }
 
     /// Node 1 on its own, and the listener that plays node 2.
     async fn one_and_two() -> (Peers, TcpListener) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let peer = listener.local_addr().unwrap().to_string();
-        let nodes = vec![Member { id: 2, peer, http: String::new() }];
+        let nodes = vec![cluster::Member { id: 2, peer, http: String::new() }];
         let cluster = Cluster { id: 7, nodes, ledger: String::new() };
-        (Peers::connect(&cluster, 1, Refused::default()), listener)
+        (Peers::connect(&cluster, &node(1), Refused::default()), listener)
     }
 
     async fn call(listener: &TcpListener) -> TcpStream {
         let (mut stream, _) = listener.accept().await.unwrap();
-        assert_eq!(wire::accept(&mut stream, 7, 2).await.unwrap(), 1);
+        assert_eq!(wire::accept(&mut stream, &node(2)).await.unwrap(), 1);
         stream
     }
 

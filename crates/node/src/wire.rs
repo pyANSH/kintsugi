@@ -1,6 +1,13 @@
 //! Peers talk over TCP in frames: length, CRC-32C, postcard. The first frame each way is a [`Hello`], so a node
 //! never takes a message from another cluster, another protocol, or a peer that dialled the wrong address.
+//!
+//! The next frames prove that both know the token of the cluster, since anybody can listen on the port of a dead node
+//! or dial that of a living one. Each side gives a random number, and gets back a seal over both numbers and both
+//! nodes. Who dials and who answers have different seals, so a listener cannot get from one node what another one wants
+//! to see. What comes afterwards is neither sealed nor encrypted.
 use crate::crc::crc32c;
+use crate::local::random;
+use crate::proof::{same, seal, Seal};
 use kintsugi_core::raft::NodeId;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io::{Error, ErrorKind, Result};
@@ -10,7 +17,7 @@ use tokio::time::timeout;
 
 /// To be raised when a message or an engine type in it changes, and also when `Engine::apply` does something else than
 /// before: replicas that do not think alike must not share a log.
-pub const VERSION: u16 = 3;
+pub const VERSION: u16 = 4;
 /// All that the header can say. A snapshot of the whole engine has to fit, and nothing limits that but memory.
 pub const MAX_FRAME: usize = u32::MAX as usize;
 /// A stranger may not make us buffer more than this.
@@ -75,27 +82,63 @@ pub async fn read_frame<T: DeserializeOwned, R: AsyncRead + Unpin>(r: &mut R, li
     }
 }
 
-/// The dialling side: introduces this node as `from` and checks that `to` of the same cluster answers.
-pub async fn dial<S: AsyncRead + AsyncWrite + Unpin>(s: &mut S, cluster: u64, from: NodeId, to: NodeId) -> Result<()> {
+type Number = [u8; 16];
+
+/// This node, and what it has to know to talk to the others.
+#[derive(Clone)]
+pub struct Me {
+    pub cluster: u64,
+    pub token: String,
+    pub id: NodeId,
+}
+
+impl Me {
+    /// The seals of who dials and of who answers.
+    fn seals(&self, (from, dialled): (NodeId, Number), (to, answered): (NodeId, Number)) -> [Seal; 2] {
+        let parts = [&self.cluster.to_le_bytes()[..], &[from, to], &dialled, &answered];
+        ["peer dials", "peer answers"].map(|what| seal(&self.token, what, &parts))
+    }
+}
+
+/// The dialling side: introduces this node and checks that `to` of the same cluster answers.
+pub async fn dial<S: AsyncRead + AsyncWrite + Unpin>(s: &mut S, my: &Me, to: NodeId) -> Result<()> {
     timeout(HELLO_TIMEOUT, async {
-        write_frame(s, &Hello { version: VERSION, cluster, from, to }).await?;
-        check(read_hello(s).await?, cluster, to, from)
+        let number = number()?;
+        write_frame(s, &Hello { version: VERSION, cluster: my.cluster, from: my.id, to }).await?;
+        write_frame(s, &number).await?;
+        check(read_hello(s).await?, my.cluster, to, my.id)?;
+        let (theirs, proof): (Number, Seal) = read_hello(s).await?;
+        let [mine, expected] = my.seals((my.id, number), (to, theirs));
+        verify(proof, expected)?;
+        write_frame(s, &mine).await
     })
     .await?
 }
 
 /// The accepting side: returns who is calling. A caller that fails the check gets no answer.
-pub async fn accept<S: AsyncRead + AsyncWrite + Unpin>(s: &mut S, cluster: u64, me: NodeId) -> Result<NodeId> {
+pub async fn accept<S: AsyncRead + AsyncWrite + Unpin>(s: &mut S, my: &Me) -> Result<NodeId> {
     timeout(HELLO_TIMEOUT, async {
-        let hello = read_hello(s).await?;
-        check(hello, cluster, hello.from, me)?;
-        write_frame(s, &Hello { version: VERSION, cluster, from: me, to: hello.from }).await?;
+        let hello: Hello = read_hello(s).await?;
+        check(hello, my.cluster, hello.from, my.id)?;
+        let (theirs, number): (Number, _) = (read_hello(s).await?, number()?);
+        let [expected, mine] = my.seals((hello.from, theirs), (my.id, number));
+        write_frame(s, &Hello { version: VERSION, cluster: my.cluster, from: my.id, to: hello.from }).await?;
+        write_frame(s, &(number, mine)).await?;
+        verify(read_hello(s).await?, expected)?;
         Ok(hello.from)
     })
     .await?
 }
 
-async fn read_hello<S: AsyncRead + Unpin>(s: &mut S) -> Result<Hello> {
+fn number() -> Result<Number> {
+    Ok((u128::from(random()?) << 64 | u128::from(random()?)).to_le_bytes())
+}
+
+fn verify(proof: Seal, expected: Seal) -> Result<()> {
+    if same(&proof, &expected) { Ok(()) } else { Err(invalid("a peer that does not know the token of the cluster")) }
+}
+
+async fn read_hello<T: DeserializeOwned>(s: &mut (impl AsyncRead + Unpin)) -> Result<T> {
     read_frame(s, MAX_HELLO).await?.ok_or_else(|| ErrorKind::UnexpectedEof.into())
 }
 
@@ -150,23 +193,29 @@ mod tests {
 
     #[tokio::test]
     async fn hello_admits_the_right_peer_only() {
-        async fn meet(dialled: (u64, NodeId, NodeId), accepting: (u64, NodeId)) -> (Result<()>, Result<NodeId>) {
+        async fn meet(dialled: (Me, NodeId), accepting: Me) -> (Result<()>, Result<NodeId>) {
             let (mut a, mut b) = duplex(256);
             tokio::join!(
-                async move { dial(&mut a, dialled.0, dialled.1, dialled.2).await },
-                async move { accept(&mut b, accepting.0, accepting.1).await }
+                async move { dial(&mut a, &dialled.0, dialled.1).await },
+                async move { accept(&mut b, &accepting).await }
             )
         }
-        let (dialled, accepted) = meet((7, 1, 2), (7, 2)).await;
+        let node = |cluster, token: &str, id| Me { cluster, token: token.into(), id };
+        let (dialled, accepted) = meet((node(7, "t", 1), 2), node(7, "t", 2)).await;
         dialled.unwrap();
         assert_eq!(accepted.unwrap(), 1);
-        for (dialler, acceptor) in [((8, 1, 2), (7, 2)), ((7, 1, 3), (7, 2)), ((7, 2, 2), (7, 2))] {
+        for (dialler, acceptor) in [
+            ((node(8, "t", 1), 2), node(7, "t", 2)),
+            ((node(7, "t", 1), 3), node(7, "t", 2)),
+            ((node(7, "t", 2), 2), node(7, "t", 2)),
+            ((node(7, "x", 1), 2), node(7, "t", 2)),
+        ] {
             let (dialled, accepted) = meet(dialler, acceptor).await;
             assert!(dialled.is_err() && accepted.is_err());
         }
         // Something that is not a peer at all.
         let (mut a, mut b) = duplex(256);
         a.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
-        assert!(accept(&mut b, 7, 2).await.is_err());
+        assert!(accept(&mut b, &node(7, "t", 2)).await.is_err());
     }
 }

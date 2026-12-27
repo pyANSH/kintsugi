@@ -1,8 +1,9 @@
 //! What every HTTP port of `kin` has in common: who gets in, and how long somebody who says nothing may stay.
 use crate::peer::notice_death;
+use crate::proof::Door;
 use axum::body::{to_bytes, Body};
 use axum::extract::{Request, State};
-use axum::http::header::{HeaderValue, AUTHORIZATION, CONNECTION};
+use axum::http::header::{HeaderValue, CONNECTION};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -54,25 +55,28 @@ pub async fn serve(listener: TcpListener, router: Router) -> Infallible {
     }
 }
 
-/// Lets in only those who know the token of the cluster. It is different for every cluster, so this also keeps
-/// apart two of them that were given the same ports.
-pub fn members_only(router: Router, token: &str) -> Router {
-    read_first(router).layer(middleware::from_fn_with_state(Arc::<str>::from(token), authorize))
+/// Lets in only those who know the token of the cluster and mean `me`, see [`crate::proof`]. The token is different for
+/// every cluster, so this also keeps apart two of them that were given the same ports.
+pub fn members_only(router: Router, token: &str, me: &str) -> Router {
+    router.layer(middleware::from_fn_with_state(Arc::new(Door::new(token, me)), authorize))
 }
 
 /// Has the whole request before anybody works on it, so that a caller who stops in the middle holds up nobody.
 pub fn read_first(router: Router) -> Router {
-    router.layer(middleware::from_fn(|request: Request, next: Next| async {
-        let (head, body) = request.into_parts();
-        let mut refusal = match timeout(BODY_TIMEOUT, to_bytes(body, MAX_BODY)).await {
-            Ok(Ok(body)) => return next.run(Request::from_parts(head, Body::from(body))).await,
-            // Or it hung up, and will not read this.
-            Ok(Err(_)) => error(StatusCode::PAYLOAD_TOO_LARGE, "the request is too large"),
-            Err(_) => error(StatusCode::REQUEST_TIMEOUT, "the rest of the request did not come; send it again"),
-        };
-        hang_up(&mut refusal);
-        refusal
-    }))
+    router.layer(middleware::from_fn(|request, next| run(request, next, |_| true)))
+}
+
+async fn run(request: Request, next: Next, right: impl Fn(&[u8]) -> bool) -> Response {
+    let (head, body) = request.into_parts();
+    let mut refusal = match timeout(BODY_TIMEOUT, to_bytes(body, MAX_BODY)).await {
+        Ok(Ok(body)) if right(&body) => return next.run(Request::from_parts(head, Body::from(body))).await,
+        Ok(Ok(_)) => error(StatusCode::UNAUTHORIZED, "the proof is for another body"),
+        // Or it hung up, and will not read this.
+        Ok(Err(_)) => error(StatusCode::PAYLOAD_TOO_LARGE, "the request is too large"),
+        Err(_) => error(StatusCode::REQUEST_TIMEOUT, "the rest of the request did not come; send it again"),
+    };
+    hang_up(&mut refusal);
+    refusal
 }
 
 /// For an answer to a request that was not read to its end. Somebody who is not told would send the next one into it.
@@ -80,19 +84,23 @@ fn hang_up(response: &mut Response) {
     response.headers_mut().insert(CONNECTION, HeaderValue::from_static("close"));
 }
 
-async fn authorize(State(token): State<Arc<str>>, request: Request, next: Next) -> Response {
-    let given = request.headers().get(AUTHORIZATION).and_then(|v| v.as_bytes().strip_prefix(b"Bearer "));
-    if given.is_some_and(|given| same(given, token.as_bytes())) {
-        return next.run(request).await;
+async fn authorize(State(door): State<Arc<Door>>, request: Request, next: Next) -> Response {
+    if door.hears_token(&request) {
+        return run(request, next, |_| true).await;
     }
-    let mut refusal = error(StatusCode::UNAUTHORIZED, "a bearer token is needed, see the token file of the cluster");
-    hang_up(&mut refusal);
-    refusal
-}
-
-/// Takes as long for a near miss as for a far one.
-pub fn same(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0, |diff, (a, b)| diff | (a ^ b)) == 0
+    let refuse = |why: &str| {
+        let mut refusal = error(StatusCode::UNAUTHORIZED, why);
+        hang_up(&mut refusal);
+        refusal
+    };
+    let Some(shown) = door.look(&request) else {
+        return refuse("a proof or a bearer token is needed, see the token file of the cluster");
+    };
+    let answer = match door.admit(&shown) {
+        Ok(()) => run(request, next, |body| shown.is_for(body)).await,
+        Err(why) => refuse(&why),
+    };
+    door.sign(&shown, answer).await
 }
 
 pub fn error(status: StatusCode, why: &str) -> Response {

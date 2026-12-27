@@ -153,8 +153,10 @@ What it does not do:
 - The agents of the cluster (`refund`, `trip`, `research`, `reader`) are examples. An agent of your own means changing
   the Rust code: there is no plugin system and no library for other languages.
 - The nodes of a cluster cannot be changed while it exists, and a node that has lost its disk stays out.
-- Nodes do not authenticate each other and nothing is encrypted. Keep a cluster on one computer or in a network that you
-  trust. The journal is plain text, and a secret on a command line ends up in it.
+- Nothing is encrypted. Nodes, workers and commands prove to each other that they know the token of the cluster, a file
+  that only you can read, so other users of the computer cannot take part. But if a node is dead and one of them takes
+  its port, they can read the requests that are still sent there. Keep a cluster on one computer or in a network that
+  you trust. The journal is plain text, and a secret on a command line ends up in it.
 
 ## How it was tested
 

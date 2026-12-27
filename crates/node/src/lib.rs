@@ -29,6 +29,7 @@ pub mod live;
 pub mod local;
 pub mod mcp;
 pub mod peer;
+pub mod proof;
 pub mod run;
 pub mod server;
 pub mod storage;

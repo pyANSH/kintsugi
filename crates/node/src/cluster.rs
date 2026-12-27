@@ -103,7 +103,8 @@ pub fn own_binary() -> io::Result<PathBuf> {
     Ok(if path.exists() { path } else { "/proc/self/exe".into() })
 }
 
-/// The secret all clients of the API share. The first process to ask creates it.
+/// The secret that makes a process a part of the cluster. It is never sent anywhere, see [`crate::proof`]. The first
+/// process to ask creates it.
 pub fn token(path: &Path) -> Result<String> {
     if !path.exists() {
         let draft = path.with_extension(format!("{:016x}", random()?));
@@ -177,8 +178,8 @@ impl Home {
         self.replace(&self.0.join("workers.json"), crew)
     }
 
-    /// Durable, and never half of it: without its id the data of a cluster is worth nothing. For the owner only, since
-    /// whoever knows the id can write into the log.
+    /// Durable, and never half of it: without its id the data of a cluster is worth nothing. For the owner only,
+    /// like everything here.
     fn replace(&self, path: &Path, value: &impl Serialize) -> Result<()> {
         let draft = path.with_extension(format!("json.{:016x}", random()?));
         let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&draft)?;

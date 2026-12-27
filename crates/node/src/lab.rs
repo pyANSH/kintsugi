@@ -13,8 +13,9 @@
 //! Only processes that `kin up` started from this folder are ever touched, see [`Home::signal`].
 use crate::client::{self, Client};
 use crate::cluster::{check_free, Cluster, Home};
-use crate::http::{error, read_first, same, serve};
+use crate::http::{error, read_first, serve};
 use crate::local::random;
+use crate::proof::same;
 use crate::server::{asked_to_stop, Status};
 use crate::{cluster, live, Result};
 use axum::extract::{Request, State};

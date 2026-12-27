@@ -2,14 +2,15 @@
 use kintsugi_core::engine::{
     Command, Envelope, Query, QueryReply, Reply, Run, RunStatus, StepKind, StepRecord, StepState,
 };
-use kintsugi_core::raft::{Entry, HardState, NodeId, Payload, Ready};
+use kintsugi_core::raft::{Entry, HardState, Msg, NodeId, Payload, Ready};
 use kintsugi_node::client::{Client, Error};
 use kintsugi_node::cluster::{self, free_ports, Cluster, Home};
 use kintsugi_node::crc::crc32c;
-use kintsugi_node::ledger::{Event, Line, Mail, Opening, Transfer};
+use kintsugi_node::ledger::{self, Event, Line, Mail, Opening, Transfer, TransferReply};
 use kintsugi_node::server::Call;
 use kintsugi_node::storage::{Options, Storage};
 use kintsugi_node::torture::audit;
+use kintsugi_node::wire::{read_frame, write_frame, Hello, VERSION};
 use kintsugi_sim::agents::TOKEN_BUDGET;
 use reqwest::{redirect::Policy, StatusCode};
 use serde_json::{json, Value};
@@ -19,7 +20,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command as Process, Output, Stdio};
 use std::time::{Duration, Instant, SystemTime};
-use tokio::time::sleep;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::time::{sleep, timeout};
 
 const KIN: &str = env!("CARGO_BIN_EXE_kin");
 
@@ -281,6 +284,169 @@ async fn the_api_keeps_strangers_out_and_sends_others_to_the_leader() {
     assert_eq!(answers, vec![Reply::Submitted { run: 1, existing: false }; 2]);
     let mut wrong = Client::new(&nodes.cluster, "wrong");
     assert!(matches!(wrong.stats().await, Err(Error::Refused(_))));
+}
+
+/// A program of somebody else on the ports of a dead node, which it holds until it is dropped.
+struct Listener {
+    http: TcpListener,
+    peer: TcpListener,
+}
+
+impl Listener {
+    async fn instead_of(nodes: &mut Nodes, id: NodeId) -> Listener {
+        nodes.kill(id);
+        let member = nodes.cluster.member(id).unwrap();
+        cluster::check_free(&[&member.http, &member.peer]).unwrap();
+        let [http, peer] = [&member.http, &member.peer].map(TcpListener::bind);
+        Listener { http: http.await.unwrap(), peer: peer.await.unwrap() }
+    }
+
+    /// Takes one request and gives this answer to it. Returns the request.
+    async fn hears(&self, status: &str, body: &str) -> String {
+        let (mut stream, _) = self.http.accept().await.unwrap();
+        let (mut text, mut piece) = (Vec::new(), [0; 4096]);
+        loop {
+            let read = stream.read(&mut piece).await.unwrap();
+            text.extend(&piece[..read]);
+            let text = String::from_utf8_lossy(&text);
+            let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                continue;
+            };
+            let length =
+                head.lines().find_map(|l| l.strip_prefix("content-length: ")).map_or(0, |n| n.parse().unwrap());
+            if body.len() >= length {
+                break;
+            }
+        }
+        let length = body.len();
+        let answer = format!("HTTP/1.1 {status}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}");
+        stream.write_all(answer.as_bytes()).await.unwrap();
+        String::from_utf8(text).unwrap()
+    }
+}
+
+/// Sends these bytes as they are, and returns the first line of the answer.
+async fn send_again(address: &str, request: &str) -> String {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let (mut answer, mut piece) = (Vec::new(), [0; 4096]);
+    while !answer.contains(&b'\n') {
+        let read = stream.read(&mut piece).await.unwrap();
+        answer.extend(&piece[..read]);
+    }
+    String::from_utf8_lossy(&answer).lines().next().unwrap().to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_listens_for_a_dead_node_is_not_given_the_token() {
+    let mut nodes = Nodes::start("listener", 3);
+    let old = nodes.leader().await;
+    let mut client = nodes.client();
+    let (run, _) = client.submit("before", "refund", "{}", 1).await.unwrap(); // from now on it knows who leads
+    let listener = Listener::instead_of(&mut nodes, old).await;
+
+    // It says yes to whatever comes. That does not count, and the request goes to the new leader.
+    let yes = serde_json::to_string(&Reply::Submitted { run: 77, existing: false }).unwrap();
+    let submit = async { client.submit("after", "refund", "{}", 1).await.unwrap() };
+    let (heard, (second, existing)) = tokio::join!(listener.hears("200 OK", &yes), submit);
+    assert!(heard.starts_with("POST /v1/call") && heard.contains("after"), "{heard}");
+    assert_eq!((second, existing), (run + 1, false));
+    assert!(!heard.contains(&nodes.token), "{heard}");
+
+    // What it heard was meant for the dead node, and opens no other one.
+    let other = nodes.running.keys().next().unwrap();
+    let other = &nodes.cluster.member(*other).unwrap().http;
+    assert_eq!(send_again(other, &heard).await, "HTTP/1.1 401 Unauthorized");
+
+    // Nor may it send us away: with a plain refusal, a call to the cluster would end here.
+    let status = client.status(old, Duration::from_secs(5));
+    let (heard, status) = tokio::join!(listener.hears("401 Unauthorized", "{}"), status);
+    assert!(!heard.contains(&nodes.token) && status.is_err(), "{heard}");
+    client.stats().await.unwrap();
+
+    // Once the node is back, a request that it never got still counts: as it is, and once.
+    let mut heard = Vec::new();
+    for _ in 0..2 {
+        let status = client.status(old, Duration::from_secs(5));
+        heard.push(tokio::join!(listener.hears("200 OK", "{}"), status).0);
+    }
+    drop(listener);
+    nodes.run(old, &["--snapshot-every=20"]);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while client.status(old, Duration::from_secs(1)).await.is_err() {
+        assert!(Instant::now() < deadline, "the node does not come back");
+        sleep(Duration::from_millis(50)).await;
+    }
+    let old = &nodes.cluster.member(old).unwrap().http;
+    let (head, _) = heard[0].split_once("\r\n\r\n").unwrap();
+    let changed = format!("{head}\r\ncontent-length: 2\r\n\r\n{{}}");
+    assert_eq!(send_again(old, &changed).await, "HTTP/1.1 401 Unauthorized", "another body");
+    let again = [send_again(old, &heard[1]).await, send_again(old, &heard[1]).await];
+    assert_eq!(again, ["HTTP/1.1 200 OK", "HTTP/1.1 401 Unauthorized"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_id_of_the_cluster_does_not_make_a_peer() {
+    let mut nodes = Nodes::start("impostor", 3);
+    let leader = nodes.leader().await;
+    let dead = (1..=3).find(|id| *id != leader).unwrap();
+    let listener = Listener::instead_of(&mut nodes, dead).await;
+    let hello = |to| Hello { version: VERSION, cluster: nodes.cluster.id, from: dead, to };
+
+    // The leader calls. Whoever knows the id of the cluster can answer, and is told nothing of what is in the log.
+    let (mut called, from) = loop {
+        let (mut stream, _) = listener.peer.accept().await.unwrap();
+        if let Ok(Some(Hello { from, .. })) = read_frame(&mut stream, 64).await {
+            break (stream, from);
+        }
+    };
+    write_frame(&mut called, &hello(from)).await.unwrap();
+    let mut told = Vec::new();
+    let _ = timeout(Duration::from_secs(3), called.read_to_end(&mut told)).await;
+    assert!(told.len() < 100, "it was sent {} bytes", told.len());
+
+    // It calls a living node itself, and asks for votes in a term that would unseat every leader.
+    let client = nodes.client();
+    let mut stream = TcpStream::connect(&nodes.cluster.member(leader).unwrap().peer).await.unwrap();
+    write_frame(&mut stream, &hello(leader)).await.unwrap();
+    for _ in 0..20 {
+        let _ = write_frame(&mut stream, &Msg::Vote { term: 9_999, last_index: 9_999, last_term: 9_999 }).await;
+        sleep(Duration::from_millis(50)).await;
+    }
+    for id in nodes.running.keys() {
+        let term = client.status(*id, Duration::from_secs(2)).await.unwrap().node.term;
+        assert!(term < 9_999, "node {id} took a message from a stranger");
+    }
+}
+
+/// The bank as well: a listener on its port that says yes would make a worker write down payments that never happened.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stranger_is_not_taken_for_the_ledger() {
+    let nodes = Nodes::start("no-ledger", 1);
+    let stranger = TcpListener::bind(&nodes.cluster.ledger).await.unwrap();
+    let listener = Listener { http: stranger, peer: TcpListener::bind("127.0.0.1:0").await.unwrap() };
+    let answers = ledger::answers(&nodes.cluster.ledger, &nodes.token, Duration::from_secs(5));
+    let (heard, believed) = tokio::join!(listener.hears("200 OK", ""), answers);
+    assert!(!believed && !heard.contains(&nodes.token), "{heard}");
+
+    let mut worker = Process::new(KIN);
+    worker.arg("--home").arg(&nodes.home.0).args(["worker", "1"]).stdout(Stdio::null());
+    let mut worker = worker.spawn().unwrap();
+    let mut client = nodes.client();
+    let claim =
+        json!({ "order": "KZ-1", "customer": "Ada", "email": "a@example.com", "reason": "cracked", "cents": 9 });
+    let (run, _) = client.submit("claim", "refund", &claim.to_string(), 50_000).await.unwrap();
+    let paid = serde_json::to_string(&TransferReply { result: Ok("t1".into()), replayed: false }).unwrap();
+    let mut heard = Vec::new();
+    while heard.len() < 3 {
+        heard.push(listener.hears("200 OK", &paid).await);
+    }
+    let run = client.run(run).await.unwrap().unwrap();
+    worker.kill().unwrap();
+    worker.wait().unwrap();
+    assert!(heard.iter().all(|h| !h.contains(&nodes.token)), "{heard:?}");
+    let believed = |s: &StepRecord| s.name.starts_with("bank:") && matches!(s.state, StepState::Done(Ok(_)));
+    assert!(!run.journal.iter().any(believed), "{:?}", run.journal);
 }
 
 #[tokio::test(flavor = "multi_thread")]

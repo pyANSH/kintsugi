@@ -12,6 +12,7 @@ use crate::hook::payers;
 use crate::http::MAX_BODY;
 use crate::ledger::{Fence, FenceReply, Mail, MailReply, Opening, Transfer, TransferReply};
 use crate::local::{own_folder, random};
+use crate::proof::{Caller, Silence, LEDGER};
 use crate::run::check_login;
 use crate::Result;
 use clap::ValueEnum;
@@ -26,7 +27,7 @@ use kintsugi_sim::services::{
     self, opening_balance, Answer, Letter, Payment, Receipt, Release, Request, Services, StepCall, Text, Topics,
     Verdict,
 };
-use reqwest::StatusCode;
+use reqwest::{Method, StatusCode};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -214,9 +215,7 @@ impl Worker {
                 Reply::Proceed { attempt, key } => (call.attempt, call.key) = (attempt, key),
                 Reply::InDoubt { key } => {
                     let Some(happened) = self.pulse.keep(lease, self.lease_ms, self.world.fence(key, epoch)).await
-                    else {
-                        return Ok(None);
-                    };
+                    else { return Ok(None) };
                     match self.client.call(Command::StepResolve { run, epoch, seq, happened }).await? {
                         Reply::Ok => continue, // journalled if it happened, free to run if it did not
                         _ => return Ok(None),
@@ -299,8 +298,9 @@ impl Client {
 /// Everything outside the cluster: the ledger process and the model.
 struct World {
     http: reqwest::Client,
+    /// For the ledger.
+    caller: Caller,
     ledger: String,
-    token: String,
     provider: Provider,
     model: Option<String>,
     /// The scripted model, and the shop's catalogue and the web for every provider.
@@ -357,10 +357,11 @@ impl Escrow {
 
 impl World {
     fn new(ledger: String, token: String, provider: Provider, model: Option<String>) -> Result<World> {
+        let http = reqwest::Client::builder().no_proxy().build()?;
         Ok(World {
-            http: reqwest::Client::builder().no_proxy().build()?,
+            caller: Caller::new(http.clone(), &token),
+            http,
             ledger,
-            token,
             provider,
             model,
             script: Services::new(Rng::new(random()?)),
@@ -448,27 +449,19 @@ impl World {
     }
 
     async fn post<T: DeserializeOwned>(&self, path: &str, body: &impl Serialize) -> Result<T, Trouble> {
-        let request = self.http.post(format!("http://{}{path}", self.ledger));
-        let request = request.bearer_auth(&self.token).json(body).timeout(LEDGER_TIMEOUT);
-        let response = request.send().await.map_err(|e| {
-            let why = format!("the ledger does not answer: {}", reason(&e));
-            if e.is_connect() {
-                Trouble::Unreachable(why)
-            } else {
-                Trouble::Lost(why)
-            }
+        let body = serde_json::to_vec(body).map_err(|e| Trouble::Refused(e.to_string()))?;
+        let asked = self.caller.ask(LEDGER, &self.ledger, (Method::POST, path), body, LEDGER_TIMEOUT).await;
+        let said = asked.map_err(|silence| match silence {
+            Silence::Unreachable(why) => Trouble::Unreachable(format!("the ledger does not answer: {why}")),
+            Silence::Lost(why) => Trouble::Lost(format!("the ledger does not answer: {why}")),
+            // Whoever it is has the request now, and may hand it on to the ledger while it is fresh.
+            Silence::Turned(why) => Trouble::Lost(format!("the ledger at {} turns us away: {why}", self.ledger)),
         })?;
-        match response.status() {
+        match said.status {
             StatusCode::CONFLICT => Err(Trouble::Fenced),
-            StatusCode::UNAUTHORIZED => {
-                Err(Trouble::Unreachable(format!("the ledger at {} belongs to another cluster", self.ledger)))
-            }
-            StatusCode::UNPROCESSABLE_ENTITY => {
-                let body: Value = response.json().await.unwrap_or_default();
-                Err(Trouble::Refused(body["error"].as_str().unwrap_or("refused").to_owned()))
-            }
-            StatusCode::OK => response.json().await.map_err(|e| Trouble::Lost(reason(&e))),
-            other => Err(Trouble::Lost(format!("the ledger says {other}"))),
+            StatusCode::UNPROCESSABLE_ENTITY => Err(Trouble::Refused(said.error())),
+            StatusCode::OK => serde_json::from_slice(&said.body).map_err(|e| Trouble::Lost(e.to_string())),
+            other => Err(Trouble::Lost(format!("the ledger says {other}, {}", said.error()))),
         }
     }
 

@@ -11,14 +11,19 @@
 //! | `GET /v1/live` | the whole cluster as a stream of `View`s |
 //! | `POST /v1/refuse` | a list of nodes: this one throws away all frames from and to them, until the next list |
 //!
-//! All of them want `authorization: Bearer <token>`. The first two answer 307 to the leader if that is another
-//! node, and 503 if there is none or its answer is unknown. Sending the same `client` and `seq` again is always
-//! safe.
+//! All of them want a proof that the caller knows the token of the cluster, see [`crate::proof`]. They also take the
+//! token itself, `authorization: Bearer <token>`, for people with `curl`. That shows it to whoever listens there, so
+//! use it only while the node lives.
+//!
+//! The first two answer 307 to the leader if that is another node, and 503 if there is none or its answer is unknown.
+//! Sending the same `client` and `seq` again is always safe.
 use crate::cluster::Cluster;
 use crate::http::{error, members_only, serve};
 use crate::local::random;
 use crate::peer::{self, Peers, Refused};
+use crate::proof;
 use crate::storage::{self, Folded, Storage};
+use crate::wire::Me;
 use crate::{live, Result};
 use axum::extract::{Query as Params, State};
 use axum::http::header::{CONTENT_TYPE, LOCATION, RETRY_AFTER};
@@ -500,8 +505,8 @@ pub async fn main(opts: Options) -> Result<()> {
     let peers = TcpListener::bind(&member.peer).await.map_err(|e| format!("{}: {e}", member.peer))?;
     if !trusted_network && !peers.local_addr()?.ip().is_loopback() {
         return Err(format!(
-            "other machines can reach {}, where anybody who knows the id of the cluster can write into the log. If \
-             nobody else is on that network, say so with --trusted-network",
+            "other machines can reach {}, and what nodes tell each other is not encrypted. If nobody else is on that \
+             network, say so with --trusted-network",
             member.peer
         )
         .into());
@@ -528,12 +533,13 @@ pub async fn main(opts: Options) -> Result<()> {
         member.peer
     );
     let refused = Refused::default();
+    let me = Me { cluster: cluster.id, token: token.clone(), id };
     let core = Core {
         id,
         durable: raft.last_index(),
         raft,
         storage,
-        peers: Peers::connect(&cluster, id, refused.clone()),
+        peers: Peers::connect(&cluster, &me, refused.clone()),
         snapshot_every: snapshot_every.max(1),
         folding: None,
         pending: BTreeMap::new(),
@@ -552,7 +558,7 @@ pub async fn main(opts: Options) -> Result<()> {
     };
     let (mail, mailbox) = mpsc::channel(INPUTS);
     let (inputs, requests) = mpsc::channel(INPUTS);
-    tokio::spawn(peer::listen(peers, cluster.id, id, mail, refused.clone()));
+    tokio::spawn(peer::listen(peers, me, mail, refused.clone()));
     let router = router(cluster, id, token, inputs, refused);
 
     let _storage = tokio::select! {
@@ -598,7 +604,7 @@ fn router(cluster: Cluster, id: NodeId, token: String, core: mpsc::Sender<Input>
         .route("/v1/refuse", post(refuse))
         .with_state(front)
         .merge(live);
-    members_only(router, &token)
+    members_only(router, &token, &proof::node(id))
 }
 
 async fn call(State(front): Shared, Json(call): Json<Call>) -> Response {

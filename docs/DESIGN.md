@@ -171,10 +171,22 @@ by server-sent events.
   folder are held until none of its threads can write any more. `kin down` kills a process that has not ended after 5 s.
 - A snapshot is due after 10,000 entries, or after 64 MiB of log, or if half of the last snapshot is more than that, after
   that many bytes.
-- What `kin up` writes is for its owner only, since the id of the cluster is in many places.
-- Nodes and the ledger want the token of the cluster, also because step keys repeat in every cluster. **Peers are not
-  authenticated** beyond the id of the cluster, and nothing is encrypted. So a node refuses a peer address that other
-  machines can reach, unless it is told `--trusted-network`.
+- What `kin up` writes is for its owner only: the token of the cluster, and logs and journals with all that the runs
+  say.
+- Nodes and the ledger want proof that a caller knows the token, also because step keys repeat in every cluster. **The
+  token never travels**, since any user of the machine can listen on the port of a dead node. A request has an
+  HMAC-SHA-256 with the token as the key, over who is meant (one node, or the ledger), method, path, a hash of the body,
+  the time and a random number. It counts once, only there, and for a minute, so the clocks of two machines may differ
+  by that much. The answer has one too, over that of the request. Without it a listener could play the leader, or hand
+  out work.
+- The two ends of a connection between nodes prove the same to each other before the first message, with a random number
+  from each side and the ids of both nodes. The id of the cluster is only a name.
+- `authorization: Bearer <token>` works too, for people with `curl`. It shows the token to whoever listens there, so use
+  it only while the node lives.
+- **Nothing is encrypted**, and messages between nodes have no proof of their own after the first frames. Whoever takes
+  the port of a dead node can read the requests that come in, though not answer them, and can pass one on to the real
+  node if that is back within the minute. Whoever can change what is on the network can do more. So a node refuses a
+  peer address that other machines can reach, unless it is told `--trusted-network`.
 - A request has at most 1 MiB. A step fails if its input takes more than half of that, or its answer nearly all of it,
   and the agent decides what that means: `trip` gives back what it held. The journal has a note in place of such an
   input.

@@ -9,12 +9,12 @@
 use crate::cluster::Cluster;
 use crate::http::MAX_BODY;
 use crate::local::random;
+use crate::proof::{self, Caller, Said, Silence};
 use crate::server::{Call, Status};
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use kintsugi_core::engine::{ClientId, Command, Millis, Query, QueryReply, Reply, Run, RunId, Stats};
 use kintsugi_core::raft::NodeId;
-use reqwest::header::{CONTENT_TYPE, LOCATION};
-use reqwest::{redirect::Policy, Response, StatusCode};
+use reqwest::{redirect::Policy, Method, StatusCode};
 use serde::{de::DeserializeOwned, Serialize};
 use std::fmt;
 use std::time::{Duration, Instant};
@@ -49,10 +49,9 @@ impl std::error::Error for Error {}
 type Result<T> = std::result::Result<T, Error>;
 
 pub struct Client {
-    http: reqwest::Client,
+    caller: Caller,
     /// `host:port` of every node.
     nodes: Vec<(NodeId, String)>,
-    token: String,
     id: ClientId,
     seq: u64,
     /// The node that led when we last heard, by position.
@@ -71,15 +70,14 @@ enum Attempt<T> {
 impl Client {
     pub fn new(cluster: &Cluster, token: &str) -> Client {
         let http = reqwest::Client::builder()
-            .redirect(Policy::none()) // it would drop the token on the way to the leader
+            .redirect(Policy::none()) // a request is made for one node
             .no_proxy()
             .connect_timeout(CONNECT_TIMEOUT)
             .build()
             .expect("no TLS and no files involved");
         Client {
-            http,
+            caller: Caller::new(http, token),
             nodes: cluster.nodes.iter().map(|m| (m.id, m.http.clone())).collect(),
-            token: token.to_owned(),
             // Never 0, that is the leader itself.
             id: random().expect("the system has randomness") | 1,
             seq: 0,
@@ -172,25 +170,26 @@ impl Client {
     }
 
     async fn about(&self, node: NodeId, path: &str, timeout: Duration) -> Result<Status> {
-        let Some((_, address)) = self.nodes.iter().find(|(id, _)| *id == node) else {
-            return Err(Error::Refused(format!("node {node} is not in the cluster")));
-        };
-        let request = self.http.get(format!("http://{address}{path}")).bearer_auth(&self.token);
-        let answer = async { request.timeout(timeout).send().await?.error_for_status()?.json().await };
-        answer.await.map_err(|e: reqwest::Error| match e.status() {
-            Some(StatusCode::UNAUTHORIZED) => Error::Refused("wrong token".into()),
-            _ => Error::Unavailable(reason(&e)),
-        })
+        let said = self.one(node, (Method::GET, path), Vec::new(), timeout).await?;
+        serde_json::from_slice(&said.body).map_err(|e| Error::Unavailable(e.to_string()))
     }
 
     /// Tells this one node whose frames to throw away from now on, instead of those it was told before.
     pub async fn refuse(&self, node: NodeId, others: &[NodeId], timeout: Duration) -> Result<()> {
+        let others = serde_json::to_vec(others).map_err(|e| Error::Refused(e.to_string()))?;
+        self.one(node, (Method::POST, "/v1/refuse"), others, timeout).await.map(drop)
+    }
+
+    async fn one(&self, node: NodeId, what: (Method, &str), body: Vec<u8>, timeout: Duration) -> Result<Said> {
         let Some((_, address)) = self.nodes.iter().find(|(id, _)| *id == node) else {
             return Err(Error::Refused(format!("node {node} is not in the cluster")));
         };
-        let request = self.http.post(format!("http://{address}/v1/refuse")).bearer_auth(&self.token).json(others);
-        let answer = async { request.timeout(timeout).send().await?.error_for_status() };
-        answer.await.map(drop).map_err(|e| Error::Unavailable(reason(&e)))
+        match self.caller.ask(&proof::node(node), address, what, body, timeout).await {
+            Ok(said) if said.status.is_success() => Ok(said),
+            Ok(said) => Err(Error::Unavailable(said.error())),
+            Err(Silence::Turned(why)) => Err(Error::Refused(why)),
+            Err(silence) => Err(Error::Unavailable(silence.why())),
+        }
     }
 
     async fn one_run(&mut self, query: &Query) -> Result<Option<Run>> {
@@ -276,39 +275,29 @@ impl Client {
         body: &[u8],
         wait: Duration,
     ) -> Result<Attempt<T>> {
-        let address = &self.nodes[at].1;
-        let request = self.http.post(format!("http://{address}{path}")).bearer_auth(&self.token);
-        let request = request.header(CONTENT_TYPE, "application/json").body(body.to_vec());
-        let response = match request.timeout(wait + ANSWER_TIMEOUT).send().await {
-            Ok(response) => response,
-            Err(e) => return Ok(Attempt::Failed(format!("{address}: {}", reason(&e)))),
+        let (id, address) = &self.nodes[at];
+        let (to, what) = (proof::node(*id), (Method::POST, path));
+        let said = match self.caller.ask(&to, address, what, body.to_vec(), wait + ANSWER_TIMEOUT).await {
+            Ok(said) => said,
+            Err(silence) => return Ok(Attempt::Failed(format!("{address}: {}", silence.why()))),
         };
-        let status = response.status();
-        if status == StatusCode::TEMPORARY_REDIRECT {
-            let to = response.headers().get(LOCATION).and_then(|v| v.to_str().ok()).unwrap_or_default();
-            // Only to nodes we know: the token goes along.
+        if said.status == StatusCode::TEMPORARY_REDIRECT {
+            let to = said.location;
+            // Only to nodes we know: a request is made for one of them.
             let known = self.nodes.iter().position(|(_, a)| to == format!("http://{a}{path}"));
             return Ok(known.map_or(Attempt::Failed(format!("{address} sent us to {to:?}")), Attempt::Ask));
         }
-        // This process slept in the middle of sending.
-        if status.is_client_error() && status != StatusCode::REQUEST_TIMEOUT {
-            return Err(Error::Refused(format!("{status}, {}", said(response).await)));
+        // These two come with our token when this process, or the node, slept in the middle.
+        let slept = [StatusCode::REQUEST_TIMEOUT, StatusCode::UNAUTHORIZED].contains(&said.status);
+        if said.status.is_client_error() && !slept {
+            return Err(Error::Refused(format!("{}, {}", said.status, said.error())));
         }
-        if !status.is_success() {
-            return Ok(Attempt::Failed(format!("{address}: {}", said(response).await)));
+        if !said.status.is_success() {
+            return Ok(Attempt::Failed(format!("{address}: {}", said.error())));
         }
-        Ok(response
-            .json()
-            .await
-            .map_or_else(|e| Attempt::Failed(format!("{address}: {}", reason(&e))), Attempt::Answer))
+        let answer = serde_json::from_slice(&said.body);
+        Ok(answer.map_or_else(|e| Attempt::Failed(format!("{address}: {e}")), Attempt::Answer))
     }
-}
-
-/// What a node says went wrong, without the JSON around it.
-async fn said(response: Response) -> String {
-    let text = response.text().await.unwrap_or_default();
-    let error = |v: serde_json::Value| v["error"].as_str().map(str::to_owned);
-    serde_json::from_str(&text).ok().and_then(error).unwrap_or(text)
 }
 
 /// The innermost cause; the outer ones only repeat the address.
