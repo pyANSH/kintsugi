@@ -95,7 +95,7 @@ enum Command {
     Hunt(Hunt),
     /// Play a scenario from `hunt` or the lab again and tell what happens
     Replay { file: PathBuf },
-    /// Serve the lab page with a live view of this cluster
+    /// Serve the lab page with a live view of this cluster, at an address with a key that is new each time
     Lab {
         #[arg(long, default_value = "web/dist/kintsugi.html")]
         page: PathBuf,

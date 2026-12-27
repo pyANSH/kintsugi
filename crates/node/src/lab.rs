@@ -2,13 +2,18 @@
 //!
 //! | route | does |
 //! |---|---|
-//! | `GET /` | the page. Next to a cluster it carries a secret, new each time `kin lab` starts |
-//! | `GET /v1/live` | the cluster as a stream of `View`s, after an event `lab` with the name of this `kin lab` |
+//! | `GET /` | the page |
+//! | `GET /v1/live` | the cluster as a stream of `View`s |
 //! | `POST /v1/act` | an [`Op`], as the simulator takes them, done to the real cluster. 409: it was not done. 504: nobody knows, and it may still take effect |
 //!
-//! It only listens on this machine and only answers to its own name, so that no page of somebody else can read
-//! along. To act, a request has to show the secret and come from the page itself, and no other page may put this
-//! one into a frame. Whoever can run programs on this machine can fetch the page and with it the secret.
+//! It only listens on this machine and only answers to its own name, so that no page of somebody else can read along,
+//! and no other page may put this one into a frame.
+//!
+//! Every user of the machine can reach the port. So next to a cluster all three routes want a key, which is new each
+//! time `kin lab` starts and is in the address that it prints: `/?key=<key>`. The page gets its key in a `<meta>`, puts
+//! it into the address of the stream, and into a header to act, which it may only do from its own origin. There is no
+//! cookie, since a browser sends those to all ports of a machine. Without a cluster there is only the simulation, and
+//! no key.
 //!
 //! Only processes that `kin up` started from this folder are ever touched, see [`Home::signal`].
 use crate::client::{self, Client};
@@ -19,7 +24,7 @@ use crate::proof::same;
 use crate::server::{asked_to_stop, Status};
 use crate::{cluster, live, Result};
 use axum::extract::{Request, State};
-use axum::http::header::{HeaderName, CACHE_CONTROL, HOST, ORIGIN, X_FRAME_OPTIONS};
+use axum::http::header::{HeaderName, HeaderValue, CACHE_CONTROL, HOST, ORIGIN, REFERRER_POLICY, X_FRAME_OPTIONS};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
@@ -43,7 +48,9 @@ use tokio::net::TcpListener;
 use tokio::sync::{oneshot, Mutex, Notify};
 use tokio::time::sleep;
 
-const SECRET: HeaderName = HeaderName::from_static("x-kintsugi-secret");
+const KEY: HeaderName = HeaderName::from_static("x-kintsugi-key");
+const LOCKED: &str = "<!DOCTYPE html><title>kin lab</title><p>This page needs a key. Open the address that <code>kin \
+                      lab</code> printed when it started. Each start makes a new one.</p>";
 /// For one node, which is on this machine.
 const ANSWER: Duration = Duration::from_secs(1);
 /// For the whole cluster, which may be choosing a leader.
@@ -54,45 +61,42 @@ const START: Duration = Duration::from_secs(20);
 pub async fn main(home: &Home, page: PathBuf, port: u16) -> Result<()> {
     fs::metadata(&page).await.map_err(|e| format!("{}: {e}. Build the page first, or give --page", page.display()))?;
     let mut router = Router::new();
-    let mut secret = None;
+    let mut address = String::new();
     if home.config().exists() {
         let hands = Arc::new(Hands::new(home)?);
-        // A page of an earlier `kin lab` notices by the name that its secret is of no use any more.
-        let name = format!("{:016x}", random()?);
-        secret = Some((hands.secret.clone(), name.clone()));
-        let act = post(act).layer(middleware::from_fn_with_state(hands.clone(), only_the_page));
-        router = read_first(Router::new().route("/v1/act", act).with_state(hands.clone()));
+        let locked = middleware::from_fn_with_state(hands.clone(), only_with_the_key);
+        let shown = Some(hands.key.clone());
         let (token, poke) = (cluster::token(&home.token())?, hands.poke.clone());
-        let live = live::router(&hands.cluster, &token, Some(home.clone()), poke, Some(name));
-        router = router.merge(live);
+        let live = live::router(&hands.cluster, &token, Some(home.clone()), poke);
+        router = live.route("/", get(move || show(page.clone(), shown.clone()))).layer(locked);
+        let act = post(act).layer(middleware::from_fn_with_state(hands.clone(), only_the_page));
+        router = router.merge(read_first(Router::new().route("/v1/act", act).with_state(hands.clone())));
         println!("the page shows the cluster in {}, and can break and mend it", home.0.display());
+        address = format!("/?key={}", hands.key);
     } else {
+        router = router.route("/", get(move || show(page.clone(), None)));
         println!("no cluster in {}, so there is only the simulation; `kin up` starts one", home.0.display());
     }
-    let router = router.route("/", get(move || show(page.clone(), secret.clone())));
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await.map_err(|e| format!("port {port}: {e}"))?;
-    println!("http://{}", listener.local_addr()?);
+    println!("http://{}{address}", listener.local_addr()?);
     tokio::select! {
         never = serve(listener, router.layer(middleware::from_fn(only_here))) => match never {},
         () = asked_to_stop() => Ok(()),
     }
 }
 
-/// Read every time, so that a rebuilt page shows up on reload. `secret`: that, and the name of this `kin lab`.
-async fn show(page: PathBuf, secret: Option<(String, String)>) -> Response {
+/// Read every time, so that a rebuilt page shows up on reload.
+async fn show(page: PathBuf, key: Option<String>) -> Response {
     let text = match fs::read_to_string(&page).await {
         Ok(text) => text,
         Err(e) => return (StatusCode::NOT_FOUND, format!("{}: {e}", page.display())).into_response(),
     };
     // Without this line the page never asks for a real cluster.
-    let text = match secret {
-        Some((secret, name)) => {
-            let line = format!("<meta name=\"kin-lab\" content=\"{secret}\" data-lab=\"{name}\">\n</head>");
-            text.replacen("</head>", &line, 1)
-        }
+    let text = match key {
+        Some(key) => text.replacen("</head>", &format!("<meta name=\"kin-lab\" content=\"{key}\">\n</head>"), 1),
         None => text,
     };
-    ([(CACHE_CONTROL, "no-store"), (X_FRAME_OPTIONS, "DENY")], Html(text)).into_response()
+    Html(text).into_response()
 }
 
 fn header(request: &Request, name: HeaderName) -> &str {
@@ -103,16 +107,31 @@ fn header(request: &Request, name: HeaderName) -> &str {
 async fn only_here(request: Request, next: Next) -> Response {
     let host = header(&request, HOST);
     let name = host.rsplit_once(':').map_or(host, |(name, _)| name);
-    if matches!(name, "127.0.0.1" | "localhost") {
+    let mut answer = if matches!(name, "127.0.0.1" | "localhost") {
         next.run(request).await
     } else {
         StatusCode::FORBIDDEN.into_response()
+    };
+    // The address has the key in it, so it is not told to other pages, and no copy of the page is kept.
+    for (name, value) in [(CACHE_CONTROL, "no-store"), (X_FRAME_OPTIONS, "DENY"), (REFERRER_POLICY, "no-referrer")] {
+        answer.headers_mut().insert(name, HeaderValue::from_static(value));
+    }
+    answer
+}
+
+async fn only_with_the_key(State(hands): State<Arc<Hands>>, request: Request, next: Next) -> Response {
+    let mut query = request.uri().query().unwrap_or_default().split('&');
+    let given = query.find_map(|part| part.strip_prefix("key=")).unwrap_or_default();
+    if same(given.as_bytes(), hands.key.as_bytes()) {
+        next.run(request).await
+    } else {
+        (StatusCode::FORBIDDEN, Html(LOCKED)).into_response()
     }
 }
 
 async fn only_the_page(State(hands): State<Arc<Hands>>, request: Request, next: Next) -> Response {
     let at_home = header(&request, ORIGIN) == format!("http://{}", header(&request, HOST));
-    if at_home && same(header(&request, SECRET).as_bytes(), hands.secret.as_bytes()) {
+    if at_home && same(header(&request, KEY).as_bytes(), hands.key.as_bytes()) {
         next.run(request).await
     } else {
         error(StatusCode::FORBIDDEN, "only the page that kin lab serves may do this. If it is this one, reload it")
@@ -135,7 +154,7 @@ async fn act(State(hands): State<Arc<Hands>>, Json(op): Json<Op>) -> Response {
 struct Hands {
     home: Home,
     cluster: Cluster,
-    secret: String,
+    key: String,
     /// For requests to single nodes.
     nodes: Client,
     /// For the cluster as a whole, one request at a time.
@@ -154,7 +173,7 @@ impl Hands {
         let (cluster, token) = (home.load()?, cluster::token(&home.token())?);
         Ok(Hands {
             home: home.clone(),
-            secret: format!("{:016x}{:016x}", random()?, random()?),
+            key: format!("{:016x}{:016x}", random()?, random()?),
             nodes: Client::new(&cluster, &token),
             client: Mutex::new(Client::new(&cluster, &token).patience(PATIENCE)),
             poke: Arc::default(),

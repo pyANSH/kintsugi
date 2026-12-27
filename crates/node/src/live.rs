@@ -20,7 +20,7 @@ use axum::response::sse::{self, KeepAlive, Sse};
 use axum::routing::get;
 use axum::Router;
 use futures_util::future::join_all;
-use futures_util::stream::{self, Stream, StreamExt};
+use futures_util::stream::{self, Stream};
 use kintsugi_core::engine::{Millis, Run, RunId, Stats, WorkerId};
 use kintsugi_core::raft::{Index, NodeId};
 use kintsugi_sim::view::{
@@ -58,18 +58,15 @@ const TAIL: usize = 24;
 type Views = watch::Sender<Arc<View>>;
 
 /// `GET /v1/live`. Access control is up to the caller. `home`: where `kin up` keeps this cluster, if that is on
-/// this machine. `poke` makes the watcher look at once. `name`: of this server, told first in an event `lab`, so that a
-/// watcher that comes back knows whether it is still the same.
-pub fn router(cluster: &Cluster, token: &str, home: Option<Home>, poke: Arc<Notify>, name: Option<String>) -> Router {
+/// this machine. `poke` makes the watcher look at once.
+pub fn router(cluster: &Cluster, token: &str, home: Option<Home>, poke: Arc<Notify>) -> Router {
     let views = Arc::new(watch::channel(Arc::new(View::default())).0);
     let watcher = Watcher::new(cluster, token, home);
     tokio::spawn(watcher.run(views.clone(), poke));
-    Router::new().route("/v1/live", get(live)).with_state((views, name))
+    Router::new().route("/v1/live", get(live)).with_state(views)
 }
 
-async fn live(
-    State((views, name)): State<(Arc<Views>, Option<String>)>,
-) -> Sse<impl Stream<Item = Result<sse::Event, Infallible>>> {
+async fn live(State(views): State<Arc<Views>>) -> Sse<impl Stream<Item = Result<sse::Event, Infallible>>> {
     let mut views = views.subscribe();
     // An old view is only worth sending if there is one.
     if views.borrow().nodes.is_empty() {
@@ -83,8 +80,7 @@ async fn live(
         let event = sse::Event::default().json_data(&*view).expect("a view is plain data");
         Some((Ok(event), views))
     });
-    let hello = stream::iter(name.map(|name| Ok(sse::Event::default().event("lab").data(name))));
-    Sse::new(hello.chain(events)).keep_alive(KeepAlive::default())
+    Sse::new(events).keep_alive(KeepAlive::default())
 }
 
 struct Watcher {

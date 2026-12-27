@@ -141,6 +141,10 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
   and never the token itself. [`whoever_listens_for_a_dead_node_is_not_given_the_token`,
   `the_id_of_the_cluster_does_not_make_a_peer`, `a_stranger_is_not_taken_for_the_ledger`,
   `a_request_counts_once_and_only_where_it_was_meant_to_go`]
+- **Every user of the machine could watch and break a cluster while `kin lab` ran.** The page had the secret for its
+  buttons in it and was given to everybody, and the stream of all runs had no lock at all. `kin lab` now prints an
+  address with a key that is new at each start, and shows nothing without it.
+  [`without_the_key_nobody_sees_or_does_anything`]
 - **`kin up` promised too much and gave up too late.** It called a start a success although the ledger had refused its
   file, and it kept ports for good on which nobody may listen.
   [`a_ledger_that_refuses_its_file_is_not_called_a_success`, `ports_that_can_never_work_are_not_kept`]

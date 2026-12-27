@@ -7,6 +7,7 @@ use kintsugi_sim::services::opening_balance;
 use reqwest::{RequestBuilder, StatusCode};
 use serde_json::{json, Value};
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command as Process, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -27,9 +28,8 @@ struct Lab {
     port: u16,
     process: Child,
     http: reqwest::Client,
-    secret: String,
-    /// What the stream has to begin with, so that a page notices when another `kin lab` has taken over.
-    hello: String,
+    /// What it printed at the end of its address, and nobody else knows.
+    key: String,
 }
 
 impl Drop for Lab {
@@ -59,20 +59,25 @@ impl Lab {
         fs::write(&page, PAGE).unwrap();
         let mut command = Process::new(program);
         command.arg("--home").arg(&folder).args(["lab", "--port", &base.to_string(), "--page"]).arg(&page);
-        let process = command.stdout(Stdio::null()).spawn().unwrap();
+        let (process, key) = Lab::serve(&mut command, base);
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
-        let (home, secret, hello) = (Home(folder), String::new(), String::new());
-        let mut lab = Lab { home, port: base, process, http, secret, hello };
-        let shown = lab.until("the page", |lab| async { lab.http.get(lab.url("/")).send().await.ok() }).await;
+        let lab = Lab { home: Home(folder), port: base, process, http, key };
+        let shown = lab.http.get(lab.url(&format!("/?key={}", lab.key))).send().await.unwrap();
         assert_eq!(shown.headers()["x-frame-options"], "DENY");
+        assert_eq!(shown.headers()["referrer-policy"], "no-referrer");
         let text = shown.text().await.unwrap();
-        let secret = text.split_once("<meta name=\"kin-lab\" content=\"").unwrap().1.split_once('"').unwrap().0;
-        assert_eq!((secret.len(), text.len() > PAGE.len()), (32, true));
-        lab.secret = secret.to_owned();
-        let name = text.split_once("data-lab=\"").unwrap().1.split_once('"').unwrap().0;
-        assert!(!name.is_empty() && !secret.contains(name));
-        lab.hello = format!("event: lab\ndata: {name}\n\n");
+        assert!(text.contains(&format!("<meta name=\"kin-lab\" content=\"{}\">", lab.key)), "{text}");
         lab
+    }
+
+    /// Starts `kin lab` and reads the key in the address that it prints.
+    fn serve(command: &mut Process, port: u16) -> (Child, String) {
+        let mut process = command.stdout(Stdio::piped()).spawn().unwrap();
+        let mut lines = BufReader::new(process.stdout.take().unwrap()).lines().map(Result::unwrap);
+        let address = lines.find(|line| line.starts_with("http://")).unwrap();
+        let key = address.strip_prefix(&format!("http://127.0.0.1:{port}/?key=")).expect(&address).to_owned();
+        assert_eq!(key.len(), 32);
+        (process, key)
     }
 
     fn url(&self, path: &str) -> String {
@@ -94,13 +99,13 @@ impl Lab {
     }
 
     /// As a browser sends it for a page at `origin`.
-    fn request(&self, secret: &str, origin: &str, op: &Value) -> RequestBuilder {
-        self.http.post(self.url("/v1/act")).header("x-kintsugi-secret", secret).header("origin", origin).json(op)
+    fn request(&self, key: &str, origin: &str, op: &Value) -> RequestBuilder {
+        self.http.post(self.url("/v1/act")).header("x-kintsugi-key", key).header("origin", origin).json(op)
     }
 
     async fn act(&self, op: Value) -> Result<(), String> {
         let origin = self.url("");
-        let answer = self.request(&self.secret, &origin, &op).send().await.unwrap();
+        let answer = self.request(&self.key, &origin, &op).send().await.unwrap();
         if answer.status().is_success() {
             return Ok(());
         }
@@ -109,14 +114,10 @@ impl Lab {
 
     /// The next view that was made after this call.
     async fn view(&self) -> Value {
-        let mut stream = self.http.get(self.url("/v1/live")).send().await.unwrap();
+        let mut stream = self.http.get(self.url(&format!("/v1/live?key={}", self.key))).send().await.unwrap();
         let mut text = String::new();
         loop {
             text += std::str::from_utf8(&stream.chunk().await.unwrap().unwrap()).unwrap();
-            let Some(text) = text.strip_prefix(&self.hello) else {
-                assert!(self.hello.starts_with(&text), "{text}");
-                continue;
-            };
             let events: Vec<_> = text.split_inclusive("\n\n").filter(|e| e.ends_with("\n\n")).collect();
             // The first may be from before.
             if let [_, event, ..] = events.as_slice() {
@@ -153,16 +154,16 @@ fn says(view: &Value, text: &str) -> bool {
 async fn only_the_page_itself_can_act() {
     let lab = Lab::start("lab-guard", 1, 1).await;
     let (op, home) = (json!({ "op": "crash_node", "node": 0, "torn": false }), lab.url(""));
-    let near = format!("{}{}", &lab.secret[..31], if lab.secret.ends_with('0') { '1' } else { '0' });
+    let near = format!("{}{}", &lab.key[..31], if lab.key.ends_with('0') { '1' } else { '0' });
     let localhost = format!("http://localhost:{}", lab.port);
     let strangers = [
-        ("no secret", lab.request("", &home, &op)),
-        ("a wrong secret", lab.request(&near, &home, &op)),
-        ("no origin", lab.http.post(lab.url("/v1/act")).header("x-kintsugi-secret", &lab.secret).json(&op)),
-        ("a sandboxed frame", lab.request(&lab.secret, "null", &op)),
-        ("another port", lab.request(&lab.secret, "http://127.0.0.1:1", &op)),
-        ("another name for the same place", lab.request(&lab.secret, &localhost, &op)),
-        ("a foreign name", lab.request(&lab.secret, "http://lab.example.com", &op).header("host", "lab.example.com")),
+        ("no key", lab.request("", &home, &op)),
+        ("a wrong key", lab.request(&near, &home, &op)),
+        ("no origin", lab.http.post(lab.url("/v1/act")).header("x-kintsugi-key", &lab.key).json(&op)),
+        ("a sandboxed frame", lab.request(&lab.key, "null", &op)),
+        ("another port", lab.request(&lab.key, "http://127.0.0.1:1", &op)),
+        ("another name for the same place", lab.request(&lab.key, &localhost, &op)),
+        ("a foreign name", lab.request(&lab.key, "http://lab.example.com", &op).header("host", "lab.example.com")),
     ];
     for (who, request) in strangers {
         assert_eq!(request.send().await.unwrap().status(), StatusCode::FORBIDDEN, "{who}");
@@ -180,6 +181,36 @@ async fn only_the_page_itself_can_act() {
     }
     lab.act(op).await.unwrap();
     assert!(lab.pid("node1").is_none());
+}
+
+/// Any user of the machine can reach the port.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_key_nobody_sees_or_does_anything() {
+    let mut lab = Lab::start("lab-key", 1, 0).await;
+    let get = |path: String| lab.http.get(lab.url(&path)).send();
+    let wrong = format!("/?key={}", "0".repeat(32));
+    for path in ["/", "/?key=", &wrong, "/v1/live", "/v1/live?key=x"] {
+        let answer = get(path.into()).await.unwrap();
+        assert_eq!(answer.status(), StatusCode::FORBIDDEN, "{path}");
+        let text = answer.text().await.unwrap();
+        assert!(text.contains("Open the address that") && !text.contains(&lab.key), "{path}: {text}");
+    }
+    // A cookie would go to every port of the machine.
+    let page = get(format!("/?skip&key={}", lab.key)).await.unwrap();
+    assert!(page.status().is_success() && !page.headers().contains_key("set-cookie"));
+
+    // The next `kin lab` has another key, and a page of this one hears that at its next question.
+    let old = lab.key.clone();
+    lab.process.kill().unwrap();
+    lab.process.wait().unwrap();
+    let mut command = Process::new(KIN);
+    command.arg("--home").arg(&lab.home.0).args(["lab", "--port", &lab.port.to_string(), "--page"]);
+    (lab.process, lab.key) = Lab::serve(command.arg(lab.home.0.join("page.html")), lab.port);
+    for path in ["/", "/v1/live"] {
+        let answer = lab.http.get(lab.url(&format!("{path}?key={old}"))).send().await.unwrap();
+        assert_eq!(answer.status(), StatusCode::FORBIDDEN, "{path}");
+    }
+    lab.view().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -208,7 +239,7 @@ async fn only_what_kin_up_started_is_touched() {
     // One node is left, and it cannot promise anything. Its log may hold the wish all the same, so nobody says no.
     lab.act(json!({ "op": "crash_node", "node": 2, "torn": false })).await.unwrap();
     let wish = json!({ "op": "submit", "agent": "trip", "input": "" });
-    let answer = lab.request(&lab.secret, &lab.url(""), &wish).send().await.unwrap();
+    let answer = lab.request(&lab.key, &lab.url(""), &wish).send().await.unwrap();
     assert_eq!(answer.status(), StatusCode::GATEWAY_TIMEOUT);
     let why = answer.json::<Value>().await.unwrap()["error"].as_str().unwrap().to_owned();
     assert!(why.starts_with("the cluster does not answer: ") && !why.contains('{'), "{why}");

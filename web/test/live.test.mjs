@@ -68,24 +68,26 @@ test('a cluster of one has its bowl in the middle', () => {
   assert.deepEqual(bowls.homes.map(p => [p.x, Math.abs(p.y - 200) < 30]), [[195, true]]);
 });
 
-test('a look that was given up does not end the next one, and the page of an earlier kin lab reloads', async t => {
+test('a look that was given up does not end the next one, and a page whose key is of no use any more reloads', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const streams = [], says = (stream, view) => stream.onmessage({ data: JSON.stringify(view) });
   let reloads = 0;
-  globalThis.EventSource = class { constructor() { this.on = {}; streams.push(this); } addEventListener(kind, f) { this.on[kind] = f; } close() { this.closed = true; } };
+  globalThis.EventSource = class { static CLOSED = 2; constructor(url) { this.url = url; streams.push(this); } close() { this.closed = true; } };
   globalThis.location = { reload: () => reloads++ };
-  globalThis.document = { querySelector: () => ({ content: 'secret', dataset: { lab: 'one' } }) };
+  globalThis.document = { querySelector: () => ({ content: 'abc' }) };
   const { Live } = await import('../src/live.js?served'), live = new Live();
   live.open();
   t.mock.timers.tick(1500);
   const second = live.open();
-  streams[1].on.lab({ data: 'one' });
   says(streams[1], view(1e6, 90));
   await second;
   t.mock.timers.tick(20_000);
-  assert.deepEqual([streams[0].closed, streams[1].closed, reloads], [true, undefined, 0]);
-  // The stream comes back by itself, from another process. Its clock may be ahead or behind.
-  streams[1].on.lab({ data: 'two' });
+  assert.deepEqual([streams[0].closed, streams[1].closed, streams[1].url, reloads], [true, undefined, '/v1/live?key=abc', 0]);
+  // The stream breaks and will be back by itself.
+  Object.assign(streams[1], { readyState: 0 }).onerror();
+  assert.deepEqual([streams[1].closed, reloads], [undefined, 0]);
+  // It was turned away: another `kin lab` has another key.
+  Object.assign(streams[1], { readyState: 2 }).onerror();
   assert.deepEqual([streams[1].closed, reloads], [true, 1]);
 });
 

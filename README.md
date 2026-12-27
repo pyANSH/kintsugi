@@ -68,8 +68,9 @@ kin status                # which node leads, and the pid of every process
 Now run `kill -9` with the pid of the node that leads, and send another trip: the others choose a new leader, and this
 trip is booked too. `kin up` starts what is missing, and `kin show 1` prints the journal of the first run.
 
-If you have built the page, run `kin lab` in the folder of the repository to see this cluster at http://127.0.0.1:7399.
-Breaking a bowl there is a real `kill -9`. End `kin lab` with Ctrl-C, and the cluster with `kin down`.
+If you have built the page, run `kin lab` in the folder of the repository to see this cluster in the browser. Open the
+address that it prints: it ends with a key that is new at each start, and whoever has the key can do all that you can do
+there. Breaking a bowl on that page is a real `kill -9`. End `kin lab` with Ctrl-C, and the cluster with `kin down`.
 
 ### 3. Claude Code on your subscription
 

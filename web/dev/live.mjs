@@ -29,7 +29,16 @@ class Cluster {
     this.lab();
   }
   kin(...args) { return execFileSync(KIN, ['--home', this.home, ...args.map(String)], { stdio: ['ignore', 'pipe', 'pipe'] }).toString(); }
-  lab() { this.server = spawn(KIN, ['--home', this.home, 'lab', '--page', resolve(page), '--port', this.port], { stdio: 'ignore' }); }
+  lab() {
+    this.server = spawn(KIN, ['--home', this.home, 'lab', '--page', resolve(page), '--port', this.port], { stdio: ['ignore', 'pipe', 'ignore'] });
+    let text = '';
+    /** What it prints when it is ready, with the key of this start. */
+    this.address = new Promise((done, fail) => {
+      this.server.stdout.on('data', piece => { const found = (text += piece).match(/^(http:.*)\n/m); if (found) done(found[1]); });
+      this.server.on('exit', () => fail(new Error(`kin lab ended: ${text}`)));
+    });
+    this.address.catch(() => {});
+  }
   /** The letter the system gives the state of a process of ours, or null if there is none. */
   state(name) {
     try {
@@ -78,8 +87,7 @@ async function visit(width, height, port) {
     await until(`bowl ${n} whole`, async () => !/broken/.test(await role(n)));
   };
   try {
-    await until('the lab', () => fetch(`http://127.0.0.1:${port}/`).catch(() => null));
-    await p.goto(`http://127.0.0.1:${port}/`);
+    await p.goto(await cluster.address);
     await $('#sign').waitFor();
     assert.match(await $('#sign').innerText(), /The real cluster/);
     for (const id of ['#doBug', '#share', '#pace']) assert.ok(!(await $(id).isVisible()), `${id} is offered`);
@@ -206,7 +214,13 @@ async function trouble(port) {
   p.on('pageerror', e => wrong.push(e.stack));
   const $ = s => p.locator(s), words = async () => (await $('#words').innerText()).replace(/\s*\n+\s*/g, ' '), says = (text, ms) => until(`"${text}"`, async () => (await words()).includes(text), ms);
   const accepted = async () => (await $('#log').innerText()).match(/is accepted/g)?.length ?? 0, sign = text => until(text, async () => (await $('#sign').innerText()).includes(text)), shot = name => p.screenshot({ path: `${out}/trouble-${name}.png` });
-  const again = async () => { cluster.server.kill(); await pause(400); cluster.lab(); await until('the lab', () => fetch(`http://127.0.0.1:${port}/`).catch(() => null)); };
+  const again = async () => { cluster.server.kill(); await pause(400); cluster.lab(); await cluster.address; };
+  /** The page of an earlier `kin lab` makes room for the word where to find the new one. */
+  const follow = async () => {
+    await until('where to go', async () => /Open the address that kin lab printed/.test(await $('body').innerText().catch(() => '')));
+    await p.goto(`${await cluster.address}&skip`);
+    await sign('The real cluster');
+  };
   /** Is it this `kin lab` that the page can act through? */
   const acts = async () => {
     const before = await accepted();
@@ -215,8 +229,7 @@ async function trouble(port) {
     assert.doesNotMatch(await words(), /did not work/);
   };
   try {
-    await until('the lab', () => fetch(`http://127.0.0.1:${port}/`).catch(() => null));
-    await p.goto(`http://127.0.0.1:${port}/?skip`);
+    await p.goto(`${await cluster.address}&skip`);
     await $('#sign').waitFor();
 
     // A refund waits for a person, and three of five nodes die. The answer may still count, so nobody says that it does not.
@@ -233,28 +246,29 @@ async function trouble(port) {
     for (const n of three) await until('Mend', () => $('.mend').nth(n - 1).isVisible()), await $('.mend').nth(n - 1).tap();
     await until('a leader', async () => /Nothing lost/.test(await $('#truth').innerText()));
 
-    // Another `kin lab` has another secret. The page has to be its page, whether it looked at the cluster meanwhile or not.
-    await again();
-    await until('the page of the new lab', () => $('#sign').isVisible());
-    await p.waitForTimeout(4000);
+    // The address goes on to work when the page is loaded again.
+    await p.reload();
     await sign('The real cluster');
+
+    // Another `kin lab` has another key. The old page has to notice, whether it looked at the cluster meanwhile or not.
+    await again();
+    await follow();
     await acts();
     await $('#sign button').tap();
     await sign('A simulation');
     await again();
     await $('#sign button').tap();
-    await sign('The real cluster');
+    await follow();
     await acts();
 
-    // Two looks for a cluster: the first one is given up, and must not end the second.
+    // Two looks for a cluster while `kin lab` says nothing: the first one is given up, and must not end the second.
     await $('#sign button').tap();
     await sign('A simulation');
-    cluster.server.kill();
-    await pause(300);
+    cluster.server.kill('SIGSTOP');
     await $('#sign button').tap();
     await pause(1500);
     await $('#sign button').tap();
-    cluster.lab();
+    cluster.server.kill('SIGCONT');
     await sign('The real cluster');
     await p.waitForTimeout(9000);
     assert.equal(await $('#when').innerText(), 'Live');

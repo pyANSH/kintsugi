@@ -594,7 +594,7 @@ struct Front {
 type Shared = State<Arc<Front>>;
 
 fn router(cluster: Cluster, id: NodeId, token: String, core: mpsc::Sender<Input>, refused: Refused) -> Router {
-    let live = live::router(&cluster, &token, None, Arc::default(), None);
+    let live = live::router(&cluster, &token, None, Arc::default());
     let (digests, answers) = (Arc::new(Semaphore::new(1)), Arc::new(Semaphore::new(ANSWERS)));
     let front = Arc::new(Front { cluster, id, core, refused, digests, answers });
     let router = Router::new()

@@ -205,11 +205,17 @@ frames it throws away, both ways, until the next list or a restart. The page sen
 
 - Only processes that `kin up` started from this folder are signalled. The locked pid file proves that somebody lives, and
   names its pid, its start time, and the container and the boot of the machine in which these two mean anything.
-- An action needs the secret in the served page, an `Origin` that equals the `Host`, and a `Host` that is this machine.
+- Other users of the machine can reach the port too. So the page, the stream and the actions want a key, which is new at
+  each start and is in the address that `kin lab` prints. Without it there is only a short page that says so. The key is
+  not in a cookie, since cookies go to all ports of a machine, and `Referrer-Policy` keeps it from other pages. It is in
+  the history of your browser, and if another program opens the address for you, on the command line of that for a
+  moment.
+- An action also needs an `Origin` that equals the `Host`, and everything a `Host` that is this machine.
+- Without a cluster the page is only the simulation, and needs no key.
 - `/v1/act` answers 409 if a thing was not done, and 504 if nobody knows: a wish without an answer in time may be in the log
   of a leader and count later. The page never calls that a failure.
-- The stream begins with the name of this `kin lab`, which is also in its page. A page of an earlier one has a secret that is
-  of no use any more, and loads itself again.
+- A page of an earlier `kin lab` has a key that is of no use any more. It notices when the stream turns it away, and
+  loads itself again, which shows where to find the new address.
 - The page shows a burst slowly, entry by entry and step by step, in the order of the logs. It is then a few seconds
   behind, and says so.
 

@@ -5,10 +5,10 @@
 // then lags behind, by a few seconds at most, and says so.
 import { leaderOf } from './bowls.js';
 
-/** What `kin lab` wrote into its page: the secret that lets it act, and the name of that `kin lab`. */
-const { content: SECRET, dataset: { lab: LAB } = {} } = globalThis.document?.querySelector('meta[name=kin-lab]') ?? {};
+/** What `kin lab` wrote into its page: the key that lets it look and act. */
+const KEY = globalThis.document?.querySelector('meta[name=kin-lab]')?.content;
 /** Did `kin lab` serve this page, next to a cluster? */
-export const served = !!SECRET;
+export const served = !!KEY;
 
 /** Microseconds a piece stays, and how many pieces there may be. */
 const PIECE = 160_000, PIECES = 14;
@@ -83,11 +83,12 @@ export class Live {
     this.close();
     Object.assign(this, { view: null, newest: null, pieces: [], left: 0, seen: 0, here: { id: 0, parent: null, forked_at: 0, end: 0, since: 0, marks: [], ops: [] } });
     this.tree = [this.here];
-    const stream = (this.stream = new EventSource('/v1/live'));
+    const stream = (this.stream = new EventSource(`/v1/live?key=${KEY}`));
     return new Promise((done, fail) => {
       this.late = setTimeout(() => (this.close(), fail(new Error('no answer'))), 8000);
-      // Another `kin lab` took over. It has another secret, and only the page that it serves knows that one.
-      stream.addEventListener('lab', ({ data }) => { if (data !== LAB) this.close(), location.reload(); });
+      // A stream that breaks comes back by itself, but not if it is turned away: another `kin lab` took over and has
+      // another key. It says where to find that, in place of this page.
+      stream.onerror = () => { if (stream.readyState === EventSource.CLOSED) this.close(), location.reload(); };
       stream.onmessage = ({ data }) => {
         clearTimeout(this.late);
         this.hear(JSON.parse(data));
@@ -145,7 +146,7 @@ export class Live {
   async act(op) {
     let answer;
     try {
-      answer = await fetch('/v1/act', { method: 'POST', headers: { 'content-type': 'application/json', 'x-kintsugi-secret': SECRET }, body: JSON.stringify(op) });
+      answer = await fetch('/v1/act', { method: 'POST', headers: { 'content-type': 'application/json', 'x-kintsugi-key': KEY }, body: JSON.stringify(op) });
     } catch {
       return ['kin lab does not answer.', 'Nobody can say whether that was done.'];
     }
