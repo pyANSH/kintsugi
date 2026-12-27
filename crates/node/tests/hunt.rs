@@ -42,6 +42,23 @@ fn a_planted_bug_is_caught_or_not_in_this_build() {
     std::fs::remove_file(out).unwrap();
 }
 
+/// As in `kin hunt | head -1`. What it was started for is the file.
+#[test]
+fn a_hunt_goes_on_when_nobody_reads_what_it_says() {
+    let out = std::env::temp_dir().join(format!("kin-hunt-unread-{}.json", std::process::id()));
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let mut hunt = Command::new(env!("CARGO_BIN_EXE_kin"));
+    hunt.args(["hunt", "--mutant", "NoDedup", "--out"]).arg(&out).stdout(writer.try_clone().unwrap()).stderr(writer);
+    let code = hunt.status().unwrap().code();
+    if kin(&["replay", scenario("NoDedup.json").to_str().unwrap()]).1.contains("is not in this build") {
+        assert_eq!(code, Some(1));
+        return;
+    }
+    assert_eq!(code, Some(0));
+    std::fs::remove_file(out).unwrap();
+}
+
 #[test]
 fn mistakes_get_an_answer() {
     let (good, text) = kin(&["replay", "/nowhere.json"]);

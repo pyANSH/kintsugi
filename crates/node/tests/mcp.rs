@@ -1519,6 +1519,29 @@ fn the_right_to_take_a_job_ends_with_the_first_wait() {
     assert!(!dir.0.join("prompt").exists());
 }
 
+/// As in `kin run .. 2>&1 | head -1`.
+#[test]
+fn kin_run_goes_on_when_nobody_reads_what_it_says() {
+    let dir = Folder::new();
+    let script = r#"
+        used a Bash "send a"; send a; sent a; came a ok
+        while [ ! -e "$DIR/gone" ]; do sleep 0.05; done
+        used b Bash "send b"; send b; sent b; came b no true; sleep 0.5; send c; sent c
+        hook Stop '"last_assistant_message":"all sent\nJOB DONE"'"#;
+    let (reader, writer) = std::io::pipe().unwrap();
+    let mut kin = kin_run_command(&dir.0, &["--max-restarts", "0"], script);
+    kin.args(["--", "the goal"]).stdout(writer.try_clone().unwrap()).stderr(writer);
+    let mut running = kin.spawn().unwrap();
+    // It has the writing end too.
+    drop(kin);
+    let mut line = String::new();
+    BufReader::new(reader).read_line(&mut line).unwrap();
+    has(&line, &["Bash send a"]);
+    fs::write(dir.0.join("gone"), "").unwrap();
+    assert_eq!(running.wait().unwrap().code(), Some(0));
+    has(Session::start(&dir.0).resume("k"), &["is closed", "all sent"]);
+}
+
 /// Without `kin mcp` nobody renews the lease while a command takes long.
 #[test]
 fn kin_run_waits_for_a_session_that_has_only_the_hooks() {

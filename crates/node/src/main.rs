@@ -12,6 +12,8 @@ use kintsugi_node::ledger::{self, Ledger};
 use kintsugi_node::local::{self, random, Local};
 use kintsugi_node::storage::{self, Storage};
 use kintsugi_node::worker::{self, Provider};
+// For what is not over with its output. Both leave a lost reader alone.
+use kintsugi_node::{eprint, eprintln, println as tell};
 use kintsugi_node::{hook, lab, mcp, run, server, torture, Error, Result};
 use kintsugi_sim::agents::{self, TOKEN_BUDGET};
 use kintsugi_sim::hunt;
@@ -312,7 +314,7 @@ async fn execute(cli: Cli) -> Result<ExitCode> {
                 report = torture::main(opts) => report?,
                 () = server::asked_to_stop() => return Err("interrupted, no verdict".into()),
             };
-            println!("{report}");
+            tell!("{report}");
             return Ok(if report.passed() { ExitCode::SUCCESS } else { ExitCode::FAILURE });
         }
         Command::Hunt(args) => return hunt(args),
@@ -359,18 +361,18 @@ fn hunt(Hunt { seeds, minutes, from, mutant, threads, out }: Hunt) -> Result<Exi
     let quarry = hunt::Quarry { mutant, from, seeds };
     let report = hunt::on_threads(quarry, threads.into(), limit, |seen| eprint!("\r{seen} universes "));
     eprintln!();
-    println!("{report}");
+    tell!("{report}");
     let good = report.find.is_some() == mutant.is_some();
     if let Some(find) = report.find {
         let shrunk = hunt::shrink(find);
-        println!("shrunk: {shrunk}");
+        tell!("shrunk: {shrunk}");
         fs::write(&out, serde_json::to_string_pretty(&shrunk.scenario)?)?;
         // The installed kin has no planted bugs, so it cannot play this history again.
         let kin = match mutant {
             Some(_) => "cargo run --release -p kintsugi-node --features mutants --",
             None => "kin",
         };
-        println!("see it: {kin} replay {}", out.display());
+        tell!("see it: {kin} replay {}", out.display());
     }
     Ok(if good { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
@@ -406,7 +408,7 @@ async fn serve_ledger(home: &Home, args: LedgerArgs) -> Result<()> {
     let open = if args.forget_keys { Ledger::open_forgetful } else { Ledger::open };
     let ledger = open(home.ledger()).map_err(|e| format!("{}: {e}", home.ledger().display()))?;
     let listener = TcpListener::bind(&address).await.map_err(|e| format!("{address}: {e}"))?;
-    println!("ledger: {address}");
+    tell!("ledger: {address}");
     tokio::select! {
         failed = ledger::serve(listener, ledger, &token, args.slow_ms) => Err(failed.into()),
         () = server::asked_to_stop() => Ok(()),

@@ -135,6 +135,11 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
 - **`kin hunt --mutant` named a next command that failed.** It said `kin replay found.json`, but the installed `kin` has
   no planted bugs and refuses such a file. It now prints the whole `cargo` command.
   [`a_planted_bug_is_caught_or_not_in_this_build`]
+- **A process ended when nobody read its messages any more.** `println!` and `eprintln!` panic when the other end of the
+  pipe is gone. So `kin run .. 2>&1 | head -2` killed its session in the middle of the work, a worker, a node or a lab
+  did not start, and a hunt ended without the file with its find. All of them now go on in silence. Only commands that
+  have nothing left to do but print still end there. [`kin_run_goes_on_when_nobody_reads_what_it_says`,
+  `a_reader_who_is_gone_does_not_end_what_runs_long`, `a_hunt_goes_on_when_nobody_reads_what_it_says`]
 - **After an upgrade a running `kin lab` could break a node and not mend it.** It looked for its program under a name
   that now belonged to another file. [`a_lab_whose_program_was_replaced_can_still_mend`]
 

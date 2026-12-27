@@ -422,6 +422,42 @@ fn a_reader_who_has_seen_enough_is_no_reason_to_panic() {
     }
 }
 
+/// Processes that are not in the books of the folder.
+struct Strays(Vec<Child>);
+
+impl Drop for Strays {
+    fn drop(&mut self) {
+        for child in &mut self.0 {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+#[test]
+fn a_reader_who_is_gone_does_not_end_what_runs_long() {
+    let place = Place::up("unread", 1, 0);
+    let page = place.0 .0.join("page.html");
+    fs::write(&page, "").unwrap();
+    let port = free_ports(1).unwrap().to_string();
+    for name in ["ledger", "node1"] {
+        place.signal(name, Signal::SIGKILL);
+        until("its end", || place.pid(name).is_none());
+    }
+    let mut running = Strays(Vec::new());
+    let lab = ["lab", "--port", &port, "--page", page.to_str().unwrap()];
+    for command in [&["ledger"][..], &["node", "1"], &["worker", "1"], &lab] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut command = place.command(command);
+        running.0.push(command.stdout(writer.try_clone().unwrap()).stderr(writer).spawn().unwrap());
+    }
+    until("the page", || TcpStream::connect(format!("127.0.0.1:{port}")).is_ok());
+    let (fine, text) = place.kin(&["submit", "trip", &trip("unread"), "--wait"]);
+    assert!(fine, "{text}");
+    assert!(running.0.iter_mut().all(|child| child.try_wait().unwrap().is_none()));
+}
+
 #[test]
 fn a_submission_that_waits_says_what_for_and_outlasts_an_outage() {
     let place = Place::up("waits", 1, 1);
