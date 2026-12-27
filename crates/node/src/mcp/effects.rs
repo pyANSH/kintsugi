@@ -173,7 +173,7 @@ impl Journal {
             Taken::Open { job, run, existed: false, .. } => Ok((job, *run, None)),
             Taken::Open { job, run, .. } => {
                 let (run, lanes) = self.settle(*run, true).await?;
-                let recap = self.recap(&run, &lanes);
+                let recap = self.recap(job, &run, &lanes);
                 Ok((job, run, Some(recap)))
             }
         }
@@ -183,7 +183,7 @@ impl Journal {
     pub async fn remind(&mut self, job: Handle) -> Result<(Run, String), No> {
         let lanes = self.lanes(job.run).await?;
         let run = self.hold(job).await?;
-        let recap = self.recap(&run, &lanes);
+        let recap = self.recap(job, &run, &lanes);
         Ok((run, recap))
     }
 
@@ -315,7 +315,10 @@ impl Journal {
     /// Leaves the job to whoever comes next. For a session that is known to have ended: its lease would keep others
     /// waiting for a while.
     pub async fn let_go(&mut self, job: Handle) -> Result<(), No> {
-        let run = self.hold(job).await?;
+        let run = self.hold(job).await;
+        // The next session has not been told what this one was.
+        self.met.remove(&job);
+        let run = run?;
         let Some(over) = self.store.claim(run.id, Some(run.epoch), 0).await.map_err(down)? else { return Ok(()) };
         // This lease is over at once, but a cluster only notices at the next tick of its leader. Whoever looks before
         // that takes the job for one that a session is at work on.

@@ -221,7 +221,7 @@ The tools are few and have short descriptions, since they sit in the model's con
 | `step_begin {job, name, input, kind?}` | records the intent. Answers "go", "already done" with the result, or "in doubt": check first |
 | `step_end {job, step, ok, result?, next?}` | records the outcome, and begins the next step in the same request |
 | `step_resolve {job, step, happened, result?}` | settles a step in doubt after checking the real world |
-| `job_wait {job, for}` | waits for a person's approval or a time; survives restarts |
+| `job_wait {job, for}` | waits for a person's approval or a time; survives restarts. Each session gets an answer once, and its next call is a new wait |
 | `job_close {job, result, ok?, skip?}` | ends the job; `skip` if planned steps were not done |
 | `jobs {}` | open jobs, for a fresh session that lost its memory |
 

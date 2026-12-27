@@ -19,6 +19,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Write as _};
 use std::fs::{self, File};
 use std::io::{self, Write as _};
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::{Duration, SystemTime};
@@ -248,6 +249,8 @@ pub struct Journal {
     held: HashMap<Handle, Epoch>,
     /// Those of them that wait for a person or a time.
     waiting: HashSet<Handle>,
+    /// Every handle that this process has met. They are all of one session, see [`Journal::carry`].
+    pub(super) met: HashSet<Handle>,
     /// Where the processes of one session share the epoch of its job, see [`Journal::share`].
     shared: HashMap<Handle, PathBuf>,
     /// Where the session works.
@@ -275,6 +278,7 @@ impl Journal {
             store,
             held: HashMap::new(),
             waiting: HashSet::new(),
+            met: HashSet::new(),
             shared: HashMap::new(),
             folder,
             unattended: false,
@@ -332,7 +336,7 @@ impl Journal {
         } else if other_goal {
             text.push_str(" Its goal is not the one you gave: if this is other work, use another key.");
         }
-        let _ = write!(text, "\nGoal: {}\n{}", clip(&Plan::of(&run).goal, 2000), self.recap(&run, &lanes));
+        let _ = write!(text, "\nGoal: {}\n{}", clip(&Plan::of(&run).goal, 2000), self.recap(job, &run, &lanes));
         Ok(text.trim_end().to_owned())
     }
 
@@ -424,7 +428,8 @@ impl Journal {
         if from_another && !by_force {
             return Err(No::Busy);
         }
-        let run = match self.store.claim(run.id, (!by_force).then_some(run.epoch), self.lease_ms).await.map_err(down)? {
+        let known = (!by_force).then_some(run.epoch);
+        let mut run = match self.store.claim(run.id, known, self.lease_ms).await.map_err(down)? {
             Some(run) => run,
             // Another session was quicker.
             None if !by_force => return Err(No::Busy),
@@ -434,6 +439,8 @@ impl Journal {
         let job = Handle { run: run.id, epoch: run.epoch };
         self.held.insert(job, run.epoch);
         self.note_wait(job, &run);
+        self.carry(job, &mut run).await?;
+        self.met.insert(job);
         Ok(Taken::Open { job, run: Box::new(run), existed, from_another })
     }
 
@@ -585,13 +592,15 @@ impl Journal {
         }
     }
 
-    /// Starts a wait, or joins the one under way. `None`: not over yet, ask [`Journal::waited`].
-    pub async fn wait(&mut self, a: &Wait) -> Result<Option<String>, No> {
+    /// Starts a wait, or joins the one under way. `Continue`: not over yet, ask [`Journal::waited`] about this step.
+    pub async fn wait(&mut self, a: &Wait) -> Result<ControlFlow<String, u32>, No> {
         let run = self.hold(a.job).await?;
         let wanted = Awaited::parse(&a.what)?;
-        if run.status == RunStatus::Waiting {
-            let long = remaining(&run).is_some_and(|left| left > WAIT.as_millis() as Millis);
-            return Ok(long.then(|| self.waiting(&run)));
+        if let Some(step) = open_step(&run).filter(|_| run.status == RunStatus::Waiting) {
+            return Ok(match remaining(&run) {
+                Some(left) if left > WAIT.as_millis() as Millis => ControlFlow::Break(self.waiting(&run)),
+                _ => ControlFlow::Continue(step.seq),
+            });
         }
         // The end of an action got lost, as when the store did not answer. The model has nothing to settle it with.
         let run = if open_step(&run).is_some_and(effects::is_effect) { self.conclude(&run).await? } else { run };
@@ -599,9 +608,11 @@ impl Journal {
             let hint = "If that step is the wait itself, end it with ok: true; waits need no step.";
             return Err(format!("{} {hint}", unfinished(step)).into());
         }
-        // It ended between two calls. Asked again with nothing done in between, it is the same wait.
-        if let Some(over) = run.journal.last().filter(|s| wanted.is(s)).and_then(wait_over) {
-            return Ok(Some(over));
+        // It ended between two calls, or between two sessions. If nothing was done since, this asks for its end.
+        if let Some(step) = run.journal.last().filter(|s| wanted.is(s) && !was_told(&run, s, a.job)) {
+            if let Some(over) = self.tell(a.job, &run, step).await? {
+                return Ok(ControlFlow::Break(over));
+            }
         }
         let (id, epoch, seq) = (run.id, run.epoch, run.journal.len() as u32);
         let reply = self
@@ -618,16 +629,65 @@ impl Journal {
         }
         self.waiting.insert(a.job);
         match wanted {
-            Awaited::Time(ms) if ms <= WAIT.as_millis() as Millis => Ok(None),
+            Awaited::Time(ms) if ms <= WAIT.as_millis() as Millis => Ok(ControlFlow::Continue(seq)),
             // The person has to be told, and that takes the end of this call.
-            _ => self.store.run(id).await.map_err(down)?.map(|run| Some(self.waiting(&run))).ok_or(GONE.into()),
+            _ => {
+                let run = self.store.run(id).await.map_err(down)?.ok_or(GONE)?;
+                Ok(ControlFlow::Break(self.waiting(&run)))
+            }
         }
     }
 
-    /// `None` while the wait goes on.
-    pub async fn waited(&mut self, job: Handle) -> Result<Option<String>, No> {
+    /// `None` while the wait goes on that is step `seq`. When it is over, that need not be the last step any more: a
+    /// subagent may have acted.
+    pub async fn waited(&mut self, job: Handle, seq: u32) -> Result<Option<String>, No> {
         let run = self.hold(job).await?;
-        Ok(run.journal.last().and_then(wait_over))
+        match run.journal.get(seq as usize) {
+            Some(step) => self.tell(job, &run, step).await,
+            None => Ok(None),
+        }
+    }
+
+    /// How a wait ended, if it did. A session is told once: the next time it asks, it waits for something else. That it
+    /// was told is recorded first. If the answer gets lost after that, the person is asked once more, which is better
+    /// than an old yes for a new question.
+    async fn tell(&mut self, job: Handle, run: &Run, step: &StepRecord) -> Result<Option<String>, No> {
+        let Some(over) = wait_over(step) else { return Ok(None) };
+        let request = request(step);
+        if was_told(run, step, job) {
+            // Two calls waited for the same.
+            return Ok(Some(request.map_or(over, |name| {
+                format!(
+                    "The answer to {name} went to another call of this session, and is only about what that one asked. \
+                     For another approval call job_wait again, which asks the person anew."
+                )
+            })));
+        }
+        self.note_told(job, run.id, step.seq).await?;
+        Ok(Some(match request {
+            Some(name) => format!(
+                "{over}\nThis is about {name} only. For another approval call job_wait again, which asks the person \
+                 anew."
+            ),
+            None => over,
+        }))
+    }
+
+    /// In the mailbox of the job, because `kin mcp` can be started again within a session.
+    async fn note_told(&mut self, job: Handle, run: RunId, seq: u32) -> Result<(), No> {
+        match self.apply(Command::Signal { run, name: format!("{TOLD}{seq}"), payload: job.to_string() }).await? {
+            Reply::Ok => Ok(()),
+            other => Err(refused(&other)),
+        }
+    }
+
+    /// A session that opens its job once more gets a new handle. What it was told under an old one stays told.
+    async fn carry(&mut self, job: Handle, run: &mut Run) -> Result<(), No> {
+        let told = |step: &&StepRecord| self.met.iter().any(|old| was_told(run, step, *old));
+        let Some(seq) = run.journal.last().filter(told).map(|step| step.seq) else { return Ok(()) };
+        self.note_told(job, run.id, seq).await?;
+        run.mailbox.entry(format!("{TOLD}{seq}")).or_default().push(job.to_string());
+        Ok(())
     }
 
     pub async fn still_waiting(&mut self, job: Handle) -> Said {
@@ -715,6 +775,7 @@ impl Journal {
     /// From now on this process speaks for `job` together with others of the same session. They learn from the file
     /// when one of them had to take the lease again, which is how they know their own epoch from that of a stranger.
     pub fn share(&mut self, file: PathBuf, job: Handle) {
+        self.met.insert(job);
         self.shared.insert(job, file);
         self.held.insert(job, self.known(job));
     }
@@ -765,6 +826,7 @@ impl Journal {
     /// The open job behind a handle that still counts, with its lease unless it waits.
     pub(super) async fn hold(&mut self, job: Handle) -> Result<Run, No> {
         self.join(job);
+        self.met.insert(job);
         let mut looks = if self.shared.contains_key(&job) { 8 } else { 1 };
         loop {
             let run = self.store.run(job.run).await.map_err(down)?.filter(is_ours).ok_or(GONE)?;
@@ -823,13 +885,32 @@ impl Journal {
     }
 
     /// Everything about the steps of a job that a session needs which knows nothing.
-    pub(super) fn recap(&self, run: &Run, lanes: &[Run]) -> String {
+    pub(super) fn recap(&self, job: Handle, run: &Run, lanes: &[Run]) -> String {
         let asked = effects::asked_later(run, lanes);
-        let mut text = asked.clone() + &effects::history(run, lanes, RECAP - asked.len(), RECAP_EACH, |all| {
+        // Not how it ended: that is for `job_wait` to say. If both did, one answer could be used twice.
+        let ended = run.journal.last().filter(|s| wait_over(s).is_some() && !was_told(run, s, job));
+        let mut past = run.clone();
+        past.journal.truncate(run.journal.len() - usize::from(ended.is_some()));
+        let mut text = asked.clone() + &effects::history(&past, lanes, RECAP - asked.len(), RECAP_EACH, |all| {
             let dir = self.store.files().join("results");
             let path = dir.join(format!("{:016x}-journal.txt", Plan::of(run).nonce));
             local::private_dir(&dir).and_then(|()| fs::write(&path, all)).ok().map(|()| path)
         });
+        if let Some(step) = ended {
+            let _ = match request(step) {
+                Some(name) => writeln!(
+                    text,
+                    "The last request for approval, {name}, has been answered. To read the answer, call job_wait for \
+                     approval, which gives it only once."
+                ),
+                None => writeln!(
+                    text,
+                    "The last wait of this job, for {} s, is over. job_wait for the same time returns at once, but \
+                     only once.",
+                    step.input.parse().unwrap_or(0) / 1000
+                ),
+            };
+        }
         if run.status == RunStatus::Waiting {
             let _ = writeln!(text, "{}", self.waiting(run));
         } else if let Some(step) = open_step(run).filter(|step| !effects::is_effect(step)) {
@@ -866,6 +947,8 @@ impl Journal {
 }
 
 const APPROVE: &str = "approve:";
+/// With the number of a wait, the name of the signals that say who was told how it ended, by their handles.
+const TOLD: &str = "told:";
 const GONE: &str = "There is no such job. `jobs` lists the open ones.";
 const TAKEN: &str = "Another session has taken this job over, or this handle is old. Stop working on it: whatever you \
                      still do may be done twice. Only if the job is really yours, get a new handle with job_open.";
@@ -898,7 +981,7 @@ impl Awaited {
     fn is(&self, step: &StepRecord) -> bool {
         match self {
             Awaited::Time(ms) => step.name == "sleep" && step.input == ms.to_string(),
-            Awaited::Approval => step.name.starts_with("signal:"),
+            Awaited::Approval => request(step).is_some(),
         }
     }
 }
@@ -911,6 +994,17 @@ pub(super) fn wait_over(step: &StepRecord) -> Option<String> {
         None if step.name == "sleep" => Some("the wait is over".to_owned()),
         None => Some(format!("a person was asked for approval and answered: {}", either(result))),
     }
+}
+
+/// The name of the signal that a person was asked for.
+fn request(step: &StepRecord) -> Option<&str> {
+    step.name.strip_prefix("signal:")
+}
+
+/// Whether the session with this handle knows how this wait ended.
+fn was_told(run: &Run, step: &StepRecord, job: Handle) -> bool {
+    let told = run.mailbox.get(&format!("{TOLD}{}", step.seq));
+    told.is_some_and(|handles| handles.contains(&job.to_string()))
 }
 
 /// What is left of a wait for a time.

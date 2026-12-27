@@ -359,8 +359,12 @@ fn waits_survive_and_an_answer_counts_once() {
     let mut s = Session::start(&dir.0);
     s.open("k");
     let wait = |job: &str, what: &str| json!({ "job": job, "for": what });
-    assert_eq!(s.call("job_wait", wait("1.1", "1s")).unwrap(), "the wait is over");
-    assert_eq!(s.call("job_wait", wait("1.1", "1s")).unwrap(), "the wait is over", "the same wait");
+    for round in 0..2 {
+        let began = Instant::now();
+        assert_eq!(s.call("job_wait", wait("1.1", "1s")).unwrap(), "the wait is over");
+        // The clock of the store counts whole milliseconds, so a little may be missing.
+        assert!(began.elapsed() > Duration::from_millis(900), "wait {round} took {:?}", began.elapsed());
+    }
     has(s.call("job_wait", wait("1.1", "2h")).unwrap(), &["Waiting for another 2 h", "job_open goes on later"]);
     has(s.open("k"), &["Waiting for another"]);
     has(s.begin("1.1", "a", "once"), &["Waiting for another"]);
@@ -393,6 +397,163 @@ fn waits_survive_and_an_answer_counts_once() {
     s.begin(&asked, "b", "once");
     s.end(&asked, 2, "");
     has(s.call("job_wait", wait(&asked, "approval")).unwrap(), &["approve:3"]);
+
+    // A session dies while it waits, and the time is over when the next one comes.
+    s.open("nap");
+    let params = json!({ "name": "job_wait", "arguments": wait("3.1", "3s") });
+    s.write(json!({ "id": "w", "method": "tools/call", "params": params }).to_string().as_bytes());
+    until("the wait", || s.call("jobs", json!({})).unwrap().contains("`nap`: waiting"));
+    s.kill();
+    let mut s = Session::start(&dir.0);
+    until("its end", || !s.call("jobs", json!({})).unwrap().contains("`nap`: waiting"));
+    has(s.resume("nap"), &["Job 3.2 resumed", "The last wait of this job, for 3 s, is over"]);
+    assert_eq!(s.call("job_wait", wait("3.2", "3s")).unwrap(), "the wait is over");
+    assert_eq!(s.begin("3.2", "a", "once"), "Go: step 1.", "no second wait");
+}
+
+/// For a `job_wait` that joins a wait to get there. Nothing shows from outside that it has.
+const CALL_IS_OPEN: Duration = Duration::from_millis(300);
+
+/// What a person types to answer request `n` of job 1.
+#[track_caller]
+fn answer(dir: &Path, n: u32, payload: &str) {
+    let request = format!("approve:{n}");
+    let kin = Command::new(KIN).args(["signal", "--data"]).arg(dir).args(["1", &request, payload]).output();
+    assert!(kin.unwrap().status.success());
+}
+
+fn approval(job: &str) -> Value {
+    json!({ "job": job, "for": "approval" })
+}
+
+#[test]
+fn an_answer_approves_only_what_was_asked() {
+    let dir = Folder::new();
+    let mut s = Session::start(&dir.0);
+    s.open("k");
+    // Nothing is journalled in between: what the session does meanwhile may be harmless.
+    for (n, payload) in ["yes", "no", "yes"].into_iter().enumerate() {
+        let n = n as u32;
+        let asks = format!("1 approve:{n} yes");
+        has(s.call("job_wait", approval("1.1")).unwrap(), &["Waiting for a person", &asks]);
+        answer(&dir.0, n, payload);
+        let answered = format!("answered: {payload}\nThis is about approve:{n} only");
+        has(s.call("job_wait", approval("1.1")).unwrap(), &[&answered, "asks the person anew"]);
+    }
+
+    // Two calls in one message cannot both have asked for this. If one comes to its turn late, it asks for the next.
+    has(s.call("job_wait", approval("1.1")).unwrap(), &["approve:3"]);
+    for id in ["a", "b"] {
+        let params = json!({ "name": "job_wait", "arguments": approval("1.1") });
+        s.write(json!({ "id": id, "method": "tools/call", "params": params }).to_string().as_bytes());
+    }
+    std::thread::sleep(CALL_IS_OPEN);
+    answer(&dir.0, 3, "yes");
+    let said = [s.read().to_string(), s.read().to_string()];
+    assert_eq!(said.iter().filter(|text| text.contains("answered: yes")).count(), 1, "{said:?}");
+    let other = ["answer to approve:3 went to another call", "approve:4 yes"];
+    assert!(said.iter().any(|text| other.iter().any(|part| text.contains(part))), "{said:?}");
+}
+
+#[test]
+fn the_next_session_gets_the_answer_too_and_also_once() {
+    let dir = Folder::new();
+    let mut s = Session::start(&dir.0);
+    s.open("k");
+    has(s.call("job_wait", approval("1.1")).unwrap(), &["approve:0"]);
+    answer(&dir.0, 0, "yes");
+    has(s.call("job_wait", approval("1.1")).unwrap(), &["answered: yes"]);
+    s.kill();
+
+    // It does not know what the last one was told. Only one place gives the answer, or it would count twice.
+    let mut s = Session::start(&dir.0);
+    let recap = s.resume("k");
+    has(&recap, &["Job 1.3 resumed", "approve:0, has been answered", "only once"]);
+    assert!(!recap.contains("yes"), "{recap}");
+    has(s.call("job_wait", approval("1.3")).unwrap(), &["answered: yes", "approve:0 only"]);
+    has(s.call("job_wait", approval("1.3")).unwrap(), &["Waiting for a person", "approve:1"]);
+    answer(&dir.0, 1, "yes");
+    has(s.call("job_wait", approval("1.3")).unwrap(), &["answered: yes", "approve:1 only"]);
+
+    // Asked for its job once more, the same session finds in the recap what it was told, and that is all.
+    has(s.resume("k"), &["Job 1.5 resumed", "1 (wait): a person was asked for approval and answered: yes"]);
+    has(s.call("job_wait", approval("1.5")).unwrap(), &["Waiting for a person", "approve:2"]);
+    answer(&dir.0, 2, "yes");
+    has(s.call("job_wait", approval("1.5")).unwrap(), &["answered: yes"]);
+
+    // Only the server was started again. The handle shows that this is still the same session.
+    s.kill();
+    let mut s = Session::start(&dir.0);
+    has(s.call("job_wait", approval("1.5")).unwrap_err(), &["get a new handle with job_open"]);
+    has(s.resume("k"), &["Job 1.7 resumed", "2 (wait): a person was asked for approval and answered: yes"]);
+    s.kill();
+    let mut s = Session::start(&dir.0);
+    has(s.call("job_wait", approval("1.7")).unwrap(), &["Waiting for a person", "approve:3"]);
+}
+
+#[test]
+fn an_answer_counts_once_next_to_the_hooks_too() {
+    let dir = Folder::new();
+    let hooks = Hooks { dir: &dir.0, id: "s", options: &[] };
+    hooks.prompt("send all");
+    hooks.run("t0", "send 0", "");
+    let mut tools = Session::start(&dir.0);
+    has(tools.call("job_wait", approval("1.1")).unwrap(), &["approve:1"]);
+
+    // A subagent acts before the call has seen the answer.
+    let params = json!({ "name": "job_wait", "arguments": approval("1.1") });
+    tools.write(json!({ "id": "w", "method": "tools/call", "params": params }).to_string().as_bytes());
+    std::thread::sleep(CALL_IS_OPEN);
+    answer(&dir.0, 1, "yes");
+    hooks.run("t1", "send a", "");
+    has(tools.read().to_string(), &["answered: yes"]);
+
+    has(tools.call("job_wait", approval("1.1")).unwrap(), &["approve:3"]);
+    answer(&dir.0, 3, "no");
+    let compact = || context(&hooks.send("SessionStart", json!({ "source": "compact" })));
+    has(compact(), &["approve:3, has been answered"]);
+    has(tools.call("job_wait", approval("1.1")).unwrap(), &["answered: no"]);
+    has(compact(), &["3 (wait): a person was asked for approval and answered: no"]);
+
+    // `claude --continue`: everything is started again, but it is the same session.
+    tools.kill();
+    has(context(&hooks.send("SessionStart", json!({ "source": "resume" }))), &["3 (wait): a person", "answered: no"]);
+    let share = fs::read_to_string(job_file(&dir.0)).unwrap();
+    let job = share.split(' ').next().unwrap();
+    let mut tools = Session::start(&dir.0);
+    has(tools.call("job_wait", approval(job)).unwrap(), &["Waiting for a person", "approve:4"]);
+}
+
+#[test]
+fn kin_run_brings_an_answer_to_the_next_session_once() {
+    let dir = Folder::new();
+    // The first one ends while it waits. The second one dies right after it was told, and the third one is told too.
+    let script = r#"
+        echo x >> "$DIR/calls"; N=$(wc -l < "$DIR/calls"); cp "$DIR/prompt" "$DIR/prompt$N"
+        ask() { echo '{"id":1,"method":"tools/call","params":{"name":"job_wait","arguments":{"for":"approval"}}}'; }
+        { ask; [ $N != 3 ] || ask; sleep 1; } | "$KIN" mcp --data "$DATA" --session "$ID" > "$DIR/said$N"
+        [ $N = 2 ] && kill -9 $$
+        [ $N = 4 ] && hook Stop '"last_assistant_message":"JOB DONE"'; exit 0"#;
+    std::thread::scope(|scope| {
+        let driver = scope.spawn(|| kin_run_with(&dir.0, &[], script));
+        let mut chat = Session::start(&dir.0);
+        let mut waits = || chat.call("jobs", json!({})).unwrap().contains("`k`: waiting");
+        until("the first request", &mut waits);
+        answer(&dir.0, 0, "yes");
+        until("the third session", || dir.0.join("said3").exists());
+        until("the second request", &mut waits);
+        answer(&dir.0, 1, "no");
+        let out = driver.join().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    });
+    let read = |name: &str, n: u32| fs::read_to_string(dir.0.join(format!("{name}{n}"))).unwrap();
+    for (n, request, answered) in [(2, 0, "yes"), (3, 0, "yes"), (4, 1, "no")] {
+        has(read("prompt", n), &[&format!("approve:{request}, has been answered"), "only once"]);
+        let said = read("said", n);
+        has(&said, &[&format!("approve:{request} only")]);
+        assert_eq!(said.matches(&format!("answered: {answered}")).count(), 1, "{said}");
+    }
+    has(read("said", 3), &["Waiting for a person", "1 approve:1 yes"]);
 }
 
 /// The job of the only session, as `Hooks` name its file.

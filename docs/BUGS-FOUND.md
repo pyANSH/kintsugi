@@ -152,6 +152,19 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
   `kin_run_starts_again_until_the_job_is_closed`]
 - **Two sessions were both told that they had started a job.** They had opened the same new key at the same moment, and
   only the plan of the first one counted. The second is now told that the job exists. There is no test for this one.
+- **One yes approved everything that was asked after it.** `job_wait` took the last step of the job for the wait that it
+  was asked about, and nothing remembered that the session had been told how it ended. Harmless commands are not
+  journalled, so if Claude looked around and then asked for a second approval, it got the first yes at once, and nobody
+  was asked. A no came back in the same way after a change of plan, and "wait 30 minutes, look, wait again" did not
+  wait. A test even demanded this for times. The job now keeps which session was told, and the next call is a new
+  request with a new number. A new session is told once too, and its recap no longer gives the answer away before that.
+  [`an_answer_approves_only_what_was_asked`, `the_next_session_gets_the_answer_too_and_also_once`,
+  `an_answer_counts_once_next_to_the_hooks_too`, `kin_run_brings_an_answer_to_the_next_session_once`,
+  `waits_survive_and_an_answer_counts_once`]
+- **An open `job_wait` could miss its answer.** It looked at the last step of the job. If a subagent acted right after
+  the answer had come, that was another step, and the call stayed open for the rest of its 280 seconds and then said
+  that the job was still waiting. It now looks at the step that it waits for.
+  [`an_answer_counts_once_next_to_the_hooks_too`]
 - **Messages stayed invisible after going back in time.** The page remembered the highest message it had shown and drew
   only newer ones, but after a jump back the numbers are lower. A jump now clears that memory. There is no test for this
   one.

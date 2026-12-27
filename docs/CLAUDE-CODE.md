@@ -171,6 +171,15 @@ kin signal --data '/home/me/.local/share/kintsugi' 3 approve:5 yes
 The job waits for days if need be, without a session. `kin run` goes on by itself after your answer; otherwise start a
 session and continue the job.
 
+Your answer is for this one request. A session gets it once. If it calls `job_wait` for an approval after that, you are
+asked again, under a new number. If the session ends before its next step, the next session gets the same answer, also
+once. Waits for a time work in the same way: the next call waits anew.
+
+An old yes must not approve something new, so in doubt you are asked twice. That happens if the call of `job_wait` was
+cancelled just as your answer came, or if Claude took another step before it asked for the answer. One gap is left: if
+`kin mcp` dies right after an answer and Claude opens the job again without its old handle, that looks like a new
+session, which gets the answer once more. The answer names its request, such as `approve:5`, so that Claude can tell.
+
 ## In a cluster
 
 The store in a folder dies with its disk. With `--home` the journal is in a cluster of `kin up` instead, and outlives the loss of

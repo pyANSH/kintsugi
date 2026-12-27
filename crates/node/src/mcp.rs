@@ -18,6 +18,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io;
+use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -259,16 +260,18 @@ impl Server {
 
 async fn wait(journal: &Mutex<Journal>, a: journal::Wait) -> Said {
     let until = Instant::now() + journal::WAIT;
-    let mut said = journal.lock().await.wait(&a).await?;
+    let seq = match journal.lock().await.wait(&a).await? {
+        ControlFlow::Break(text) => return Ok(text),
+        ControlFlow::Continue(seq) => seq,
+    };
     loop {
-        if let Some(text) = said {
+        if let Some(text) = journal.lock().await.waited(a.job, seq).await? {
             return Ok(text);
         }
         if Instant::now() >= until {
             return journal.lock().await.still_waiting(a.job).await;
         }
         sleep(Duration::from_millis(500)).await;
-        said = journal.lock().await.waited(a.job).await?;
     }
 }
 
@@ -323,8 +326,9 @@ fn tool(name: &str, about: &str, properties: Value, required: &[&str]) -> Value 
 fn wait_tool() -> Value {
     tool(
         "job_wait",
-        "Wait for a person's approval, or for a time, even across restarts. It cannot give a permission that Claude Code \
-         refused: for that, end with JOB BLOCKED: and the call.",
+        "Wait for a person's approval, or for a time, even across restarts. Call it again while the wait goes on. Once \
+         it has given the answer, or said that the time is over, the next call begins a new wait. It cannot give a \
+         permission that Claude Code refused: for that, end with JOB BLOCKED: and the call.",
         json!({ "for": { "type": "string", "description": "approval, or a time such as 90s, 30m, 2h, 1d" } }),
         &["for"],
     )
@@ -400,8 +404,9 @@ fn tools() -> Value {
         ),
         tool(
             "job_wait",
-            "Wait for a person's approval, or for a time, even across restarts. A wait is no step: call this between \
-             steps, without step_begin.",
+            "Wait for a person's approval, or for a time, even across restarts. Call it again while the wait goes on. \
+             Once it has given the answer, or said that the time is over, the next call begins a new wait. A wait is \
+             no step: call this between steps, without step_begin.",
             json!({
                 "job": job,
                 "for": { "type": "string", "description": "approval, or a time such as 90s, 30m, 2h, 1d" },
