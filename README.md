@@ -2,13 +2,12 @@
 
 [![Tests](https://github.com/pyANSH/kintsugi/actions/workflows/ci.yml/badge.svg)](https://github.com/pyANSH/kintsugi/actions/workflows/ci.yml)
 
-Kintsugi lets a long job of an AI agent survive a crash, a restart or a usage limit, without doing any finished step
-twice.
+Kintsugi lets a long job of an AI agent survive a crash, a restart or a usage limit, without repeating a finished step.
 
 ![Animation: five porcelain bowls, each one a server, hold the same record as painted strokes. The leading bowl breaks to pieces. Another bowl takes the lead and the strokes go on in a new colour. The broken bowl is mended, with gold in its cracks, and gets the strokes that it missed.](docs/media/mend.webp)
 
-Every bowl is a server, and every stroke of paint is an entry in the journal that they share. Break one, and the others go
-on. Mend it, and it catches up. Kintsugi is the craft of mending porcelain with gold: the repair stays visible.
+Every bowl is a server, and every stroke of paint is an entry in the journal that they share. Break one, and the others
+go on. Mend it, and it catches up. Kintsugi is the craft of mending porcelain with gold: the repair stays visible.
 
 ## What it does for you
 
@@ -20,16 +19,22 @@ An agent has to send 40 mails. The computer restarts while it sends number 23.
 | Mail 23 | Nobody knows whether it went out | Recorded as *in doubt*. The outbox or the mail service is asked first, and then it is sent or skipped |
 | Mails 24 to 40 | You find out by hand where to go on | The same command goes on here |
 
-It works with [Claude Code](https://claude.com/claude-code) on a normal subscription. There is also a cluster with example
-agents, in which you can break things, and a page in the browser that shows how it heals.
+It works with [Claude Code](https://claude.com/claude-code) on a normal subscription. There is also a cluster with
+example agents, in which you can break things, and a page in the browser that shows how it heals.
+
+Claude Code has an answer of its own: `claude --continue` opens the old conversation again. In [our
+measurements](docs/CLAUDE-CODE.md#measured) it also did every step exactly once after a crash, and mostly cost less than
+Kintsugi. If you are there to type it, it is often enough. Kintsugi is for the other cases. It starts the next session
+without you, with `--wait` after a usage limit too. If Claude repeats a command that may have run already, it is held
+back once, whatever the model remembers. Only one session at a time works on a job. Any new one can go on with it, in a
+cluster also from another machine.
 
 ## Try it
 
 You need Linux, `git`, a C compiler and [Rust](https://rustup.rs) 1.91 or newer. All three ways start here:
 
 ```sh
-git clone https://github.com/pyANSH/kintsugi
-cd kintsugi
+git clone https://github.com/pyANSH/kintsugi && cd kintsugi
 ```
 
 ### 1. The page in the browser
@@ -50,21 +55,21 @@ safeguard out of the code and shows what goes wrong without it.
 
 ### 2. A real cluster that you may break
 
-Five nodes, three workers, and a bank and mail office that are made up. The answers of the model are made up too, so this
-costs nothing and moves no real money.
+Five nodes, three workers, and a bank and mail office that are made up. The answers of the model are made up too, so
+this costs nothing and moves no real money.
 
 ```sh
 cargo install --locked --path crates/node    # puts kin into ~/.cargo/bin
 kin up                    # starts 9 processes on this computer
-kin submit trip --wait    # an agent books and pays a trip
+kin submit trip --wait    # an agent books and pays a trip, and prints "Porto to Tallinn for 7 nights, booked as t4"
 kin status                # which node leads, and the pid of every process
 ```
 
-Now run `kill -9` with the pid of the node that leads, and send another trip: the others choose a new leader and the work
-goes on. `kin up` starts what is missing, and `kin show 1` prints the journal of the first run.
+Now run `kill -9` with the pid of the node that leads, and send another trip: the others choose a new leader, and this
+trip is booked too. `kin up` starts what is missing, and `kin show 1` prints the journal of the first run.
 
-If you have built the page, `kin lab` shows this cluster at http://127.0.0.1:7399. There, breaking a bowl is a real
-`kill -9`. End `kin lab` with Ctrl-C and stop the cluster with `kin down`.
+If you have built the page, `kin lab` shows this cluster at http://127.0.0.1:7399, if you run it in the folder of the
+repository. Breaking a bowl there is a real `kill -9`. End it with Ctrl-C, and the cluster with `kin down`.
 
 ### 3. Claude Code on your subscription
 
@@ -78,10 +83,12 @@ kin run --key ten-mails -- "Run ./send mail-N once for each N from 1 to 10, one 
     --allowedTools 'Bash(./send *)'
 ```
 
-Stop it in the middle with `kill -9`, Ctrl-C or a restart of the computer, and give the last command again. It may wait up
-to a minute first, to be sure that the old session is gone. The new session is told which mails are done, and to look into
-`sent.txt` for the one that was under way. At a usage limit
-`kin run` stops and says when to go on. With `--wait` it goes on by itself.
+Stop it in the middle with Ctrl-C and give the last command again. The new session is told which mails are done, and to
+look into `sent.txt` if one was under way. For a real crash, run `kill -9 -- "-$(pgrep -f 'key ten-mails')"` in a second
+terminal. It kills `kin` and its Claude together, as a power cut does. The last command then waits up to a minute, to be
+sure that the old session is gone. If you kill only `kin run`, its Claude lives on and finishes the job, and the last
+command waits for that and prints the result. At a usage limit `kin run` stops and says when to go on. With `--wait` it
+goes on by itself.
 
 For a job in a chat, give every session of Claude Code the tools of the journal:
 
@@ -94,7 +101,8 @@ session. [docs/CLAUDE-CODE.md](docs/CLAUDE-CODE.md) has the details: approvals, 
 
 ## How it works
 
-This is the agent with the 40 mails, in a cluster. [docs/DESIGN.md](docs/DESIGN.md) has the details.
+This is how a cluster would send the 40 mails. The example agent `refund` sends its one mail in this way, through a mail
+service that is made up. [docs/DESIGN.md](docs/DESIGN.md) has the details.
 
 ```mermaid
 sequenceDiagram
@@ -115,13 +123,13 @@ sequenceDiagram
 
 - **Journal.** The intent is on the disk before a step begins, and the result after it. An agent keeps nothing else, so
   another worker can go on from the journal alone.
-- **Epochs.** Each time a run gets a new worker, its epoch goes up. A worker that was frozen and wakes up has an old epoch
-  and is refused. This does not depend on clocks.
-- **Steps in doubt.** If a worker disappears between intent and result, nobody guesses. If the service can answer, it is
-  asked, and it refuses the old worker from then on. If not, a person decides. With Claude Code, the next session is told
-  to look.
-- **Raft.** In a cluster the journal is a replicated log, usually on 3, 5 or 7 nodes. An entry counts when a majority has
-  it on disk. Claude Code uses a journal in one local folder instead, unless you give it a cluster with `--home`.
+- **Epochs.** Each time a run gets a new worker, its epoch goes up. A worker that was frozen and wakes up has an old
+  epoch and is refused. This does not depend on clocks.
+- **Steps in doubt.** If a worker disappears between intent and result, nobody guesses. The service is asked, and it
+  refuses the old worker from then on. A real mail service would need a function for that. Without one, a person
+  decides. With Claude Code, the next session is told to look, for example into the outbox.
+- **Raft.** In a cluster the journal is a replicated log, usually on 3, 5 or 7 nodes. An entry counts when a majority
+  has it on disk. Claude Code uses a journal in one local folder instead, unless you give it a cluster with `--home`.
 
 ## What it promises, and what that costs
 
@@ -133,16 +141,17 @@ sequenceDiagram
 | A step without a key takes effect at most once | It may have to wait for an answer: from the service, from Claude, or from you. A wrong answer means a step lost or done twice |
 | A model answer in the journal is not paid for again | If the crash comes between the answer and the journal, it is asked and paid for again |
 
-With `kin run`, the journal adds no requests to the model, and typically 7 ms before and 7 ms after each action. With
-`kin mcp`, every step is a request, which more than doubled the price of a job of tiny steps. [Here are the
-measurements.](docs/CLAUDE-CODE.md#measured)
+With `kin run`, the journal adds typically 7 ms before and 7 ms after each action. Without a crash it adds no requests
+to the model, except one if Claude stops without saying that the job is done. After a crash, each command that is held
+back costs one. With `kin mcp`, every step is a request, which more than doubled the price of a job of tiny steps. [Here
+are the measurements.](docs/CLAUDE-CODE.md#measured)
 
 What it does not do:
 
 - It does not undo anything, and it does not see what happens inside a command.
 - It is not needed when Claude only edits code. Git and `claude --continue` are enough there, and often cheaper.
-- The agents of the cluster (`refund`, `trip`, `research`, `reader`) are examples. An agent of your own means changing the
-  Rust code: there is no plugin system and no library for other languages.
+- The agents of the cluster (`refund`, `trip`, `research`, `reader`) are examples. An agent of your own means changing
+  the Rust code: there is no plugin system and no library for other languages.
 - The nodes of a cluster cannot be changed while it exists, and a node that has lost its disk stays out.
 - Nodes do not authenticate each other and nothing is encrypted. Keep a cluster on one computer or in a network that you
   trust. The journal is plain text, and a secret on a command line ends up in it.
@@ -153,8 +162,8 @@ The code of Raft and the engine reads no clock and does no input or output by it
 cluster and in a simulator that loses messages, tears disk writes, and stops and freezes processes, with every run
 repeatable from its seed.
 
-- **Tests:** about 300 for the Rust code and 38 for the page, all passing. One more needs `-- --ignored`: it compares the
-  WebAssembly with the native build.
+- **Tests:** about 300 for the Rust code and 38 for the page, all passing. One more needs `-- --ignored`: it compares
+  the WebAssembly with the native build.
 - **Hunts:** the last long one went through 896,388 random histories, 6,120 simulated hours, and no rule was broken.
 - **Planted bugs:** we took out twelve safeguards, one at a time. The simulator found every one, after 1 to 99 histories
   on average. Of 33 other faults that we put in, it caught 24. Unit tests catch three more, and the other six make no
@@ -175,7 +184,8 @@ kin torture --minutes 1       # real processes and kill -9, then an audit
 cargo run --release -p kintsugi-node --features mutants -- hunt --mutant BlindRetry    # catches a planted bug
 ```
 
-`tests/e2e-claude.sh` is the test with real Claude Code. It takes about 500 short requests of your subscription.
+`tests/e2e-claude.sh` repeats the test with real Claude Code. It takes about 500 short requests of your subscription.
+The raw output of our runs is not in the repository.
 
 ## Folders
 
@@ -188,8 +198,8 @@ cargo run --release -p kintsugi-node --features mutants -- hunt --mutant BlindRe
 
 ## Requirements, status and licence
 
-- **Tested** only on Linux on x86-64, with Rust 1.99 and 1.100, Node.js 24 and Claude Code 2.1.355. Older versions may work, and so
-  may macOS, but nobody has tried. Windows does not work.
+- **Tested** only on Linux on x86-64, with Rust 1.99 and 1.100, Node.js 24 and Claude Code 2.1.355. Older versions may
+  work, and so may macOS, but nobody has tried. Windows does not work.
 - **Young.** This is version 0.1. The format of the files may still change without a migration, so finish your open jobs
   before you update. Do not give it money or mails that you cannot afford to check.
 - **Licence:** MIT, see [LICENSE](LICENSE). The two fonts in the page have the SIL Open Font License, see

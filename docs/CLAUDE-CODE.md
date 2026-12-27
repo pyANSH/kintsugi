@@ -8,7 +8,7 @@ subscription; no API key is involved. There are two ways to use it:
 |---|---|---|
 | Who writes the journal | hooks that Claude Code runs before and after each tool call | the model, with tools |
 | A step is | one command, file change or MCP call | whatever the model calls a step |
-| Extra requests to the model | none | one per step, two if the model does not use `next` |
+| Extra requests to the model | none without a crash, with [one exception](#measured). After a crash, one per command that is held back | one per step, two if the model does not use `next` |
 | Good for | unattended jobs, and any session you start for one job | jobs you ask for in the middle of a session, with a plan, idempotency keys and approvals |
 
 ## Unattended: `kin run`
@@ -27,8 +27,9 @@ of their own, together with any `--settings` of yours. None of your files is cha
 with Ctrl-C too. If `kin run` was killed, the next session with hooks removes it.
 
 `kin run` starts sessions until the job is closed, and prints the result. It gives up after five restarts in a row that
-finished no step (`--max-restarts`). Claude closes the job by ending its last message with the line `JOB DONE`, or `JOB FAILED: why`. If a session ends with neither, it is
-asked once, and then a new one starts. To go on after a crash of everything, run the same command again.
+finished no step (`--max-restarts`). Claude closes the job by ending its last message with the line `JOB DONE`, or
+`JOB FAILED: why`. If a session ends with neither, it is asked once, and then a new one starts. To go on after a crash of
+everything, run the same command again.
 
 All projects of a machine share the store, so a key names one job on the whole machine. `kin run` starts nothing if the job
 with this key has another goal or belongs to another folder. That also holds for a job that is closed: the same command
@@ -226,7 +227,8 @@ runs for `kin mcp` and `kin run`, and over two for the others.
 
 What this says:
 
-- Without a crash the hooks cost no request, and no more than runs differ by themselves.
+- Without a crash the hooks cost no request, and no more than runs differ by themselves. The exception is a session of
+  `kin run` that ends without `JOB DONE`: it is asked once.
 - The tools cost a lot when steps are tiny: more than twice the price, although `next` saves requests. In the heavy job
   it is about one and a half times the price. `next` helps less there, since the model must read before it knows the
   next step.
@@ -245,6 +247,8 @@ Earlier runs had two kinds of failure, and both led to changes:
 All 64 jobs of `kin mcp` and `kin run` since then ended with each line exactly once. The tables leave out 16 of them, from
 two more runs of `kin run` alone. In those, *Tiny* without a crash had a price of 103 and 104 instead of 56 to 61, because
 the cache was empty at the start, and one job of *Heavy* took 13 requests after the crash.
+
+The raw output of all these runs is not in the repository. `tests/e2e-claude.sh` repeats the measurement.
 
 ## How fast the hook is
 
