@@ -5,7 +5,7 @@
 //! `kin hunt --mutant BlindRetry --out crates/sim/scenarios/BlindRetry.json`.
 use kintsugi_core::mutants::Mutant;
 use kintsugi_sim::hunt::{on_threads, replay, shrink, Hunt, Progress, Quarry, Report};
-use kintsugi_sim::op::Scenario;
+use kintsugi_sim::op::{Op, Pace, Scenario, TimedOp};
 use kintsugi_sim::World;
 use std::fs;
 use std::path::PathBuf;
@@ -98,6 +98,17 @@ fn the_correct_build_survives() {
     let report = hunt(None, 1, seeds, 4);
     assert!(report.find.is_none(), "{report}");
     assert_eq!(report.seeds, seeds);
+}
+
+/// A replay does not stop in the middle of work that a dead minority does not keep from being done.
+#[test]
+fn a_replay_waits_for_work_that_can_be_done() {
+    let crash = TimedOp { at: 1, op: Op::CrashNode { node: 0, torn: false } };
+    let (timing, mutants, ops) = (Pace::Fast, vec![], vec![crash]);
+    let long = Scenario { seed: 1, nodes: 3, workers: 1, load: 60, auto_approve: true, timing, mutants, ops };
+    let world = replay(long);
+    assert!(world.now() > 3 * world.patience(), "{} s are too short", world.now() / 1_000_000);
+    assert_eq!((world.left(), world.violations()), (None, &[][..]));
 }
 
 #[test]

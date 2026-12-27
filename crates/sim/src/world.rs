@@ -247,7 +247,7 @@ impl World {
             return Some("not every submission has an answer".into());
         }
         let run = self.latest_engine().runs().find(|run| is_open(run) && !self.is_excused(run))?;
-        Some(format!("run {} does not move", run.id))
+        Some(format!("run {} is not over", run.id))
     }
 
     // ------------------------------------------------------------------------------------------ events
@@ -450,7 +450,7 @@ impl World {
 
     /// Whatever is broken, the work has to go on: a majority is up, with good disks and nothing cut between any two of
     /// them, and somebody is there to work.
-    fn can_go_on(&self) -> bool {
+    pub(crate) fn can_go_on(&self) -> bool {
         let net = &self.ctx.net;
         let fit = |n: &&Node| n.live.is_some() && n.slow_fsync.is_none();
         let hears = |a: &Node, b: &Node| !net.cuts.contains(&(a.id, b.id)) && !net.cuts.contains(&(b.id, a.id));

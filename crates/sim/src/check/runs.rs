@@ -23,7 +23,7 @@ pub(super) struct Book {
     worker: WorkerId,
     /// The worker was promised it until then. 0: nobody has it.
     until: Millis,
-    /// Signals that were sent and not delivered yet, by name and oldest first. Without answers about steps in doubt.
+    /// Signals that were sent and not delivered yet, by name and oldest first.
     mail: BTreeMap<String, Vec<String>>,
     budget: u64,
     tokens: u64,
@@ -48,11 +48,10 @@ struct Wait {
 }
 
 impl Checker {
-    /// The first replica has applied `env` and is in state `engine` now. `repeated`: it knew the request, so nothing
-    /// happened, and the reply is the old one.
-    pub fn applied(&mut self, now: Micros, env: &Envelope, reply: &Reply, engine: &Engine, repeated: bool) {
+    /// The first replica has applied `env` and is in state `engine` now.
+    pub fn applied(&mut self, now: Micros, env: &Envelope, reply: &Reply, engine: &Engine) {
         let cmd = &env.cmd;
-        self.answers(env, reply);
+        let repeated = self.is_repeated(env);
         if let (Command::Submit { key, .. }, Reply::Submitted { run, .. }) = (cmd, reply) {
             let known = *self.keys.entry(key.clone()).or_insert(*run);
             self.require(known == *run, now, "submit_once", || {
@@ -64,6 +63,7 @@ impl Checker {
             self.follow(now, cmd, reply, engine);
         }
         let (clock, due) = (engine.clock(), engine.next_deadline());
+        self.answers(now, env, reply);
         self.require(due.is_none_or(|at| at >= clock), now, "timers_fire", || {
             format!("it is {clock}, and what was due at {} has not happened", due.unwrap_or(0))
         });
@@ -159,14 +159,15 @@ impl Checker {
             Command::AwaitSignal { seq, timeout_ms, .. } => {
                 wait = Some((*seq, timeout_ms.map(|ms| clock.saturating_add(ms))));
             }
+            Command::StepResolve { seq, .. } if *reply == Reply::Ok => {
+                book.mail.remove(&answer_about(*seq, book.attempts));
+            }
             Command::SpawnAll { seq, .. } => wait = Some((*seq, None)),
             Command::Signal { name, payload, .. } => {
                 if name == "budget" {
                     book.budget = book.budget.saturating_add(payload.trim().parse().unwrap_or(0));
                 }
-                if !settles(name) {
-                    book.mail.entry(name.clone()).or_default().push(payload.clone());
-                }
+                book.mail.entry(kept_as(name)).or_default().push(payload.clone());
             }
             _ => {}
         }
@@ -271,7 +272,11 @@ impl Checker {
                 Some((seq, step)),
             ) => (!is_done(step))
                 .then(|| format!("run {id}, step {}: its end was reported, but it is not in the journal", seq + 1)),
-            (Command::AwaitSignal { name, .. }, _, _) if settles(name) => None,
+            (Command::AwaitSignal { seq, name, .. }, Reply::Recorded(told), _) if settles(name) => {
+                let sent = book.mail.get(&answer_about(*seq, book.attempts)).and_then(|mail| mail.first());
+                (told.as_ref().ok() != sent)
+                    .then(|| format!("run {id}, step {}: a worker was told an answer that nobody gave", seq + 1))
+            }
             (_, Reply::Recorded(told), Some((seq, step))) => (step.state != StepState::Done(told.clone()))
                 .then(|| format!("run {id}, step {}: a worker was told another result than the journal has", seq + 1)),
             _ => None,
@@ -310,7 +315,7 @@ impl Checker {
         let mut early = None;
         for (step, result) in (known..).map_while(finished) {
             let seq = step.seq;
-            let over = book.wait.seq == seq && book.wait.due.is_some_and(|due| due <= engine.clock());
+            let over = book.wait.seq == seq && book.wait.due.is_some_and(|due| Some(due) <= step.ended_at);
             let timed = step.name == "sleep" || step.name.starts_with("signal:") && result.is_err();
             if timed && !over {
                 early = Some(seq);
@@ -329,9 +334,10 @@ impl Checker {
         if wrong.is_none() && run.journal.len() != book.begun {
             wrong = Some(format!("run {id} has {} steps, but {} were begun", run.journal.len(), book.begun));
         }
-        let waiting = run.mailbox.iter().filter(|(name, _)| !settles(name));
-        let signals = waiting.clone().map(|(_, waiting)| waiting.len()).sum::<usize>();
-        let (same, sent) = (waiting.eq(&book.mail), book.mail.values().map(Vec::len).sum::<usize>());
+        let count = |mail: &BTreeMap<String, Vec<String>>| mail.values().map(Vec::len).sum::<usize>();
+        let (same, signals, sent) = (run.mailbox == book.mail, count(&run.mailbox), count(&book.mail));
+        let last = run.journal.last().map(|step| &step.state);
+        let is_deaf = matches!(last, Some(StepState::AwaitingSignal { name, .. }) if book.mail.contains_key(name));
         let (budget, tokens) = (book.budget, book.tokens);
         self.require(changed.is_none(), now, "journal_immutable", || {
             format!("run {id}: the finished step {} was rewritten", changed.unwrap_or(0) + 1)
@@ -343,8 +349,9 @@ impl Checker {
         self.require(!orphans, now, "no_orphans", || format!("run {id} went on or ended without its sub-agents"));
         self.told_truly(now, wrong);
         self.require(same, now, "request_once", || {
-            format!("run {id} keeps {signals} signals, but not the {sent} that were sent and are not delivered yet")
+            format!("run {id} keeps {signals} signals, not the {sent} that were sent and not delivered yet")
         });
+        self.require(!is_deaf, now, "request_once", || format!("run {id} waits for a signal that was sent already"));
         let paused = run.status == RunStatus::Paused;
         self.require(run.tokens_used == tokens && !(paused && tokens < budget), now, "budget_kept", || {
             if run.tokens_used == tokens {
@@ -444,6 +451,16 @@ fn settles(signal: &str) -> bool {
     signal.starts_with("resolve:")
 }
 
+fn answer_about(seq: u32, attempt: u32) -> String {
+    format!("resolve:{seq}:{attempt}")
+}
+
+/// The name under which a run keeps a signal. An answer that does not say which attempt it is about means the first.
+fn kept_as(signal: &str) -> String {
+    let short = signal.strip_prefix("resolve:").is_some_and(|seq| seq.parse::<u32>().is_ok());
+    if short { format!("{signal}:1") } else { signal.to_owned() }
+}
+
 fn step_of(cmd: &Command) -> Option<u32> {
     match cmd {
         Command::StepBegin { seq, .. }
@@ -485,7 +502,7 @@ mod tests {
             let mut env = Envelope { client: 1, seq: self.seq, now: self.time, cmd: done };
             let reply = self.engine.apply(&env);
             env.cmd = said;
-            self.checker.applied(0, &env, &reply, &self.engine, false);
+            self.checker.applied(0, &env, &reply, &self.engine);
             reply
         }
 
@@ -588,6 +605,67 @@ mod tests {
     }
 
     #[test]
+    fn nobody_waits_for_a_signal_that_is_there() {
+        let mut game = Game::new();
+        game.lie(signal("comment", "yes"), signal("approve", "yes"));
+        assert_eq!(game.checker.violations.len(), 1);
+        game.tell(wait(20));
+        assert_eq!(game.checker.violations.last().unwrap().text, "run 1 waits for a signal that was sent already");
+
+        // One that comes when the time is just up is too late, and stays for the next wait.
+        let mut late = Game::new();
+        late.tell(wait(20));
+        late.time += 50;
+        late.tell(signal("approve", "yes"));
+        assert_eq!(late.checker.violations, []);
+        assert_eq!(late.checker.runs[&1].finished.len(), 1);
+    }
+
+    #[test]
+    fn a_worker_hears_what_was_answered_about_its_step_in_doubt() {
+        let once = |epoch| {
+            let (name, input) = ("mail:send".into(), "i".into());
+            Command::StepBegin { run: 1, epoch, seq: 0, name, kind: StepKind::AtMostOnce, input }
+        };
+        let ask = Command::AwaitSignal { run: 1, epoch: 2, seq: 0, name: "resolve:0".into(), timeout_ms: None };
+        let resolve = Command::StepResolve { run: 1, epoch: 2, seq: 0, happened: None };
+        for name in ["resolve:0", "resolve:0:1"] {
+            let mut game = Game::new();
+            [once(1), poll(1), once(2)].into_iter().for_each(|cmd| drop(game.tell(cmd)));
+            let mut other = game.clone();
+            game.tell(signal(name, "no"));
+            game.tell(signal("resolve:0:2", "about an attempt that never was"));
+            assert_eq!(game.tell(ask.clone()), Reply::Recorded(ok("no")));
+            // The run has no use for the answer any more.
+            game.tell(resolve.clone());
+            assert_eq!(game.checker.violations, []);
+
+            other.lie(signal(name, "sent"), signal(name, "no"));
+            assert_eq!(other.broken(), ["request_once"]);
+            other.tell(ask.clone());
+            assert!(other.broken().contains(&"recorded_as_told"));
+        }
+    }
+
+    /// The engine forgot the client. The log has the request twice all the same.
+    #[test]
+    fn a_repeated_request_does_nothing_twice() {
+        for cmd in [signal("s", "p"), begin(1, 0)] {
+            let mut game = Game::new();
+            game.tell(cmd.clone());
+            let env = Envelope { client: 1, seq: game.seq, now: game.time, cmd };
+            let mut honest = game.clone();
+            let reply = honest.engine.apply(&env);
+            honest.checker.applied(0, &env, &reply, &honest.engine);
+            assert_eq!(honest.checker.violations, []);
+
+            let reply = game.engine.apply(&Envelope { client: 2, seq: 1, ..env.clone() });
+            game.checker.applied(0, &env, &reply, &game.engine);
+            assert_eq!(game.first_broken(), Some("request_once"));
+        }
+    }
+
+    #[test]
     fn a_wait_lasts_as_long_as_was_asked_for() {
         let sleep = |ms| Command::Sleep { run: 1, epoch: 1, seq: 0, ms };
         let busy = || Err("busy".into());
@@ -603,6 +681,14 @@ mod tests {
                 game.later(200);
                 assert_eq!(game.first_broken(), rule, "{done:?}");
             }
+        }
+        // It ends too early, and the first look at it is after the time that was asked for.
+        for (done, said) in [(sleep(20), sleep(40)), (wait(20), wait(40))] {
+            let mut game = Game::new();
+            game.lie(done, said);
+            game.later(25);
+            game.later(25);
+            assert_eq!(game.broken(), ["sleep_lasts"]);
         }
     }
 

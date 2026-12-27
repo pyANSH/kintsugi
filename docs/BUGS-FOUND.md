@@ -281,8 +281,9 @@ kept in `crates/sim/scenarios`.
   could be stored as "yes", half of a model answer or the result of a whole run could be lost, and a sub-agent that had
   failed could count as a success. No rule was broken by any of this. The checker now brings a small model of each run
   forward from the log and compares the two. [`a_run_holds_what_was_reported_and_nothing_else`,
-  `a_wait_ends_with_the_signal_it_was_for`, `a_parent_hears_what_became_of_its_children_in_their_order`,
-  `what_is_over_stays_as_it_is`]
+  `a_wait_ends_with_the_signal_it_was_for`, `nobody_waits_for_a_signal_that_is_there`,
+  `a_worker_hears_what_was_answered_about_its_step_in_doubt`,
+  `a_parent_hears_what_became_of_its_children_in_their_order`, `what_is_over_stays_as_it_is`]
 - **Several promises were kept by the code, but not checked.** An answer could have gone to the wrong caller. A command
   under an old epoch could have had an effect, unless it began a step. A timeout could have ended too early, and a
   worker could have got an agent that it cannot run. There are rules for all of them now.

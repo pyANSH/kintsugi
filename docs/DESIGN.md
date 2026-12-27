@@ -122,8 +122,9 @@ them, and compares the run with it (`sim/src/check/runs.rs`):
 - `journal_immutable` a finished step stays as it is, and so does the end of a run.
 - `effect_once` at most one effect per (run, step) at bank and mail. `effect_recorded` an effect's journalled result is
   the one the service gave. `money_conserved`.
-- `request_once` a repeated request does nothing twice, and no signal gets lost: the run keeps exactly those that were
-  sent and not delivered yet.
+- `request_once` a repeated request does nothing twice, and gets the same answer as the first time, unless the worker
+  has lost the run since. No signal gets lost: the run keeps exactly those that were sent and not delivered yet, and
+  does not wait for one that it has.
 - `budget_kept` a run counts the tokens that were reported. It pauses when its budget is used up, and not before.
 - `no_orphans` a run neither goes on nor ends while one of its sub-agents is open.
 

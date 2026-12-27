@@ -189,9 +189,11 @@ pub fn replay(scenario: Scenario) -> World {
     let last = scenario.ops.iter().map(|op| op.at).max().unwrap_or(0);
     let mut world = World::new(scenario);
     let soon = last + world.patience() / 4;
-    // What is still broken may stay so for ever. Otherwise the watch says when it takes too long.
-    let end =
-        |world: &World| last + if world.is_calm() { world.bound() + world.patience() } else { 3 * world.patience() };
+    // What is still broken may stay so for ever. If it does not stop the work, the watch says when that takes too long.
+    let end = |world: &World| {
+        let watched = world.is_calm() || world.can_go_on() && world.left().is_some();
+        last + if watched { world.bound() + world.patience() } else { 3 * world.patience() }
+    };
     while world.violations().is_empty() && world.now() < end(&world) && !(world.now() > soon && world.is_settled()) {
         world.run_until(world.now() + 100_000);
     }

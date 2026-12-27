@@ -293,9 +293,14 @@ impl Checker {
 
     // ----------------------------------------------------------------------------------- the clients
 
-    /// Remembers what the log answered. The answer to a repeated request may be another one: a permission that was
-    /// taken back.
-    fn answers(&mut self, env: &Envelope, reply: &Reply) {
+    /// The log has this request, or a newer one of the same client, already. So it must not do anything.
+    fn is_repeated(&self, env: &Envelope) -> bool {
+        self.answers.get(&env.client).is_some_and(|(newest, _)| env.seq <= *newest)
+    }
+
+    /// Remembers what the log answered. The answer to a repeated request is the same, unless a permission was taken
+    /// back in the meantime.
+    fn answers(&mut self, now: Micros, env: &Envelope, reply: &Reply) {
         if env.client == 0 {
             return;
         }
@@ -303,9 +308,15 @@ impl Checker {
         if env.seq > *seq {
             (*seq, *replies) = (env.seq, vec![]);
         }
-        if env.seq == *seq && !replies.iter().any(|known| **known == *reply) {
-            replies.push(Arc::new(reply.clone()));
+        if env.seq < *seq || replies.iter().any(|known| **known == *reply) {
+            return;
         }
+        let right = replies.is_empty() || matches!(reply, Reply::Fenced { .. } | Reply::NotFound);
+        replies.push(Arc::new(reply.clone()));
+        self.require(right, now, "request_once", || {
+            let run = subject(&env.cmd, reply).map_or(String::new(), |run| format!(" about run {run}"));
+            format!("a request{run} was repeated and got another answer than the first time")
+        });
     }
 
     /// A client or worker got this answer to its request `seq`.
@@ -520,25 +531,25 @@ mod tests {
         Entry { term, index, payload: Payload::Cmd(Envelope { client: 1, seq: index, now: 0, cmd }) }
     }
 
-    fn handed_out(checker: &mut Checker, worker: WorkerId, epoch: Epoch, repeated: bool) {
+    fn handed_out(checker: &mut Checker, worker: WorkerId, epoch: Epoch, seq: u64) {
         let cmd = Command::Poll { worker, agents: vec![], lease_ms: 0 };
         let (agent, input) = (String::new(), String::new());
         let a = Assignment { run: 1, epoch, agent, input, journal: vec![], lease_until: 0, tokens_left: 0 };
-        let env = Envelope { client: 1, seq: 1, now: 0, cmd };
-        checker.applied(0, &env, &Reply::Assigned(Some(Box::new(a))), &Engine::default(), repeated);
+        let env = Envelope { client: 1, seq, now: 0, cmd };
+        checker.applied(0, &env, &Reply::Assigned(Some(Box::new(a))), &Engine::default());
     }
 
     #[test]
     fn epochs_only_grow() {
         let mut checker = Checker::new(3);
-        handed_out(&mut checker, 1, 1, false);
+        handed_out(&mut checker, 1, 1, 1);
         // The same answer again, because the first copy was lost.
-        handed_out(&mut checker, 1, 1, true);
-        handed_out(&mut checker, 2, 2, false);
+        handed_out(&mut checker, 1, 1, 1);
+        handed_out(&mut checker, 2, 2, 2);
         assert!(rules(&checker).is_empty());
-        handed_out(&mut checker, 3, 2, false);
+        handed_out(&mut checker, 3, 2, 3);
         // Not even the worker that has it may get it again without a new epoch.
-        handed_out(&mut checker, 3, 2, false);
+        handed_out(&mut checker, 3, 2, 4);
         assert_eq!(rules(&checker), ["epoch_monotonic"; 2]);
     }
 
@@ -557,7 +568,7 @@ mod tests {
     #[test]
     fn a_calm_cluster_has_to_move() {
         let mut checker = Checker::new(3);
-        let left = || Some("run 1 does not move".to_owned());
+        let left = || Some("run 1 is not over".to_owned());
         checker.disturbed(100);
         checker.moving(149, 50, 500, left());
         assert!(rules(&checker).is_empty());

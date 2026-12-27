@@ -257,7 +257,7 @@ impl Node {
             let repeated = live.engine.session_reply(env.client, env.seq).is_some();
             let reply = Arc::make_mut(&mut live.engine).apply(env);
             if first {
-                ctx.check.applied(ctx.now, env, &reply, &live.engine, repeated);
+                ctx.check.applied(ctx.now, env, &reply, &live.engine);
                 if !repeated {
                     ctx.story.applied(ctx.now, env, &reply, &live.engine);
                 }
