@@ -24,10 +24,10 @@ example agents, in which you can break things, and a page in the browser that sh
 
 Claude Code has an answer of its own: `claude --continue` opens the old conversation again. In [our
 measurements](docs/CLAUDE-CODE.md#measured) it also did every step exactly once after a crash, and mostly cost less than
-Kintsugi. If you are there to type it, it is often enough. Kintsugi is for the other cases. It starts the next session
-without you, with `--wait` after a usage limit too. If Claude repeats a command that may have run already, it is held
-back once, whatever the model remembers. Only one session at a time works on a job. Any new one can go on with it, in a
-cluster also from another machine.
+Kintsugi. If you are there to type it, it is often enough. Kintsugi adds this: if a session dies, `kin run` starts the
+next one without you, and with `--wait` it also goes on after a usage limit. If Claude sends a command again that may
+have run already, the command is held back once, whatever the model remembers. Only one session at a time works on a
+job. Any new session can go on with it, in a cluster also from another machine.
 
 ## Try it
 
@@ -61,15 +61,15 @@ this costs nothing and moves no real money.
 ```sh
 cargo install --locked --path crates/node    # puts kin into ~/.cargo/bin
 kin up                    # starts 9 processes on this computer
-kin submit trip --wait    # an agent books and pays a trip, and prints "Porto to Tallinn for 7 nights, booked as t4"
+kin submit trip --wait    # books and pays a trip, for example "Porto to Tallinn for 7 nights, booked as t4"
 kin status                # which node leads, and the pid of every process
 ```
 
 Now run `kill -9` with the pid of the node that leads, and send another trip: the others choose a new leader, and this
 trip is booked too. `kin up` starts what is missing, and `kin show 1` prints the journal of the first run.
 
-If you have built the page, `kin lab` shows this cluster at http://127.0.0.1:7399, if you run it in the folder of the
-repository. Breaking a bowl there is a real `kill -9`. End it with Ctrl-C, and the cluster with `kin down`.
+If you have built the page, run `kin lab` in the folder of the repository to see this cluster at http://127.0.0.1:7399.
+Breaking a bowl there is a real `kill -9`. End `kin lab` with Ctrl-C, and the cluster with `kin down`.
 
 ### 3. Claude Code on your subscription
 
@@ -173,6 +173,7 @@ repeatable from its seed.
 - **Real Claude Code:** 64 jobs of four or eight steps that each append a line to a file, with the model Haiku 5.5. Some
   ran undisturbed, the others were killed with `kill -9`: after a step, in the middle of one, or right after its effect.
   In all of them each line was written exactly once. Earlier versions made mistakes here, which the guide describes.
+  The raw output is not in the repository.
 
 [docs/BUGS-FOUND.md](docs/BUGS-FOUND.md) lists the bugs that we found in our own code. To repeat the tests:
 
@@ -185,7 +186,6 @@ cargo run --release -p kintsugi-node --features mutants -- hunt --mutant BlindRe
 ```
 
 `tests/e2e-claude.sh` repeats the test with real Claude Code. It takes about 500 short requests of your subscription.
-The raw output of our runs is not in the repository.
 
 ## Folders
 
