@@ -21,6 +21,8 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
+use std::time::Duration;
+use tokio::time::sleep;
 
 /// The agent of a lane; `input` is the number of the job.
 pub const LANE: &str = "claude-code-lane";
@@ -314,7 +316,17 @@ impl Journal {
     /// waiting for a while.
     pub async fn let_go(&mut self, job: Handle) -> Result<(), No> {
         let run = self.hold(job).await?;
-        self.store.claim(run.id, Some(run.epoch), 1).await.map(|_| ()).map_err(down)
+        let Some(over) = self.store.claim(run.id, Some(run.epoch), 0).await.map_err(down)? else { return Ok(()) };
+        // This lease is over at once, but a cluster only notices at the next tick of its leader. Whoever looks before
+        // that takes the job for one that a session is at work on.
+        for _ in 0..100 {
+            let run = self.store.run(over.id).await.map_err(down)?;
+            if !run.is_some_and(|run| run.epoch == over.epoch && matches!(run.status, RunStatus::Leased { .. })) {
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+        Ok(())
     }
 
     /// Ends the job.

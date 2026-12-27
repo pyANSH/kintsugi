@@ -49,11 +49,11 @@ jobs:
             target
           key: tests-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
       # The protocol, the engine, the simulator and the lab: no real time, no sockets, no processes.
-      - run: cargo test --workspace --exclude kintsugi-node --locked
+      - run: cargo test --workspace --exclude kintsugi-node --locked --no-fail-fast
       # The real binary: many processes, sockets, fsync and time limits. Two tests at a time, because a runner has four
       # cores and one test can start more than ten processes. With the planted bugs, so that `kin hunt --mutant` is
       # tested too.
-      - run: cargo test -p kintsugi-node --features mutants --locked -- --test-threads 2
+      - run: cargo test -p kintsugi-node --features mutants --locked --no-fail-fast -- --test-threads 2
 
   page:
     runs-on: ubuntu-latest

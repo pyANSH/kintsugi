@@ -136,6 +136,13 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
 - **A lease that had run out still showed.** A sleeping machine does not wake up for a timer, so the first question to
   the local store afterwards saw a lease of the past. The store now looks at the clock before it answers.
   [`a_session_that_overslept_its_lease_goes_on_if_nobody_else_came`]
+- **`kin run` could start one session after the other without end.** When a session has ended, `kin run` cuts its
+  lease short, so that the next one need not wait. A millisecond was left, and a cluster only notices the end of a
+  lease at the next tick of its leader. `kin run` looked before that, took what was left of its own session for a
+  stranger at work, and did not count the next start, so `--max-restarts` had no effect. With one machine this took a
+  very fast disk. It showed when the tests ran on a disk in memory. The lease now ends at once, and `kin run` waits
+  until that has been noticed. [`kin_run_counts_its_restarts_in_a_cluster_too`,
+  `kin_run_starts_again_until_the_job_is_closed`]
 - **Two sessions were both told that they had started a job.** They had opened the same new key at the same moment, and
   only the plan of the first one counted. The second is now told that the job exists. There is no test for this one.
 - **Messages stayed invisible after going back in time.** The page remembered the highest message it had shown and drew

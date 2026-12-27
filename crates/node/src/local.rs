@@ -560,10 +560,12 @@ mod tests {
             store.commit(7, n + 1, submit(&format!("k{}", n % 50))).unwrap();
         }
         assert!(store.raft.entries().len() < 20);
-        let before = store.engine.digest();
+        let mut before = store.engine.clone();
         drop(store);
         let store = Store::open(&dir).unwrap();
-        assert_eq!(store.engine.digest(), before);
+        // Opening may move the time on, which happens on a fast disk. Nothing else may differ.
+        before.apply(&Envelope { client: 0, seq: 0, now: store.engine.clock(), cmd: Command::Tick });
+        assert_eq!(store.engine.digest(), before.digest());
         assert_eq!(store.engine.runs().count(), 50);
         fs::remove_dir_all(dir).unwrap();
     }

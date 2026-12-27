@@ -1559,6 +1559,31 @@ fn jobs_in_a_cluster_survive_the_loss_of_the_node_that_leads() {
     has(tools.call("jobs", json!({})).unwrap(), &["`k`: ", "2 steps done"]);
 }
 
+/// The lease of a session that ended is over at once, but a cluster only notices at the next tick of its leader.
+#[test]
+fn kin_run_counts_its_restarts_in_a_cluster_too() {
+    let dir = Folder::new();
+    let kin = |args: &[&str]| Command::new(KIN).arg("--home").arg(&dir.0).args(args).output().unwrap();
+    let port = kintsugi_node::cluster::free_ports(1).unwrap().to_string();
+    let up = kin(&["up", "--nodes=1", "--workers=0", "--port", &port]);
+    assert!(up.status.success(), "{up:?}");
+    let _down = Down(&dir.0);
+
+    // It ends at once. If nobody counted, it would be started for ever, so it puts an end to that.
+    let (fake, calls) = (dir.0.join("claude.sh"), dir.0.join("claude.sh.calls"));
+    let text = r#"#!/bin/sh
+        case "$*" in *'auth status') echo '{"authMethod":"claude.ai","apiProvider":"firstParty"}'; exit;; esac
+        echo x >> "$0.calls"; [ $(wc -l < "$0.calls") -lt 5 ] || kill $PPID
+        exit 1"#;
+    fs::write(&fake, text).unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let out = kin(&["run", "--key", "k", "--max-restarts", "1", "--claude", fake.to_str().unwrap(), "--", "the goal"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    has(&said, &["Restart 1 of 1", "still open after 1 restarts"]);
+    assert!(!said.contains("a session is at work"), "{said}");
+    assert_eq!(fs::read_to_string(calls).unwrap().lines().count(), 2, "{said}");
+}
+
 struct Down<'a>(&'a Path);
 
 impl Drop for Down<'_> {
