@@ -150,6 +150,13 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
   very fast disk. It showed when the tests ran on a disk in memory. The lease now ends at once, and `kin run` waits
   until that has been noticed. [`kin_run_counts_its_restarts_in_a_cluster_too`,
   `kin_run_starts_again_until_the_job_is_closed`]
+- **Another user could switch the journal off without a word.** While the store does not answer, a hook leaves it alone,
+  and a file in the shared temporary folder said so. Its name had the id of the session, which everybody can read on the
+  command line of `kin run`, and nobody asked who had made the file. Somebody who touched it again and again could
+  make a session act without a journal, and the next session would have done all of it again. The file is now in a
+  folder that counts only if it is no link, belongs to the user, and nobody else can write to it. Without such a
+  folder the hook tries the store every time and warns every time. [`nobody_else_can_switch_the_journal_off`,
+  `a_hook_without_a_folder_of_its_own_tries_and_warns_every_time`, `only_a_folder_that_is_ours_alone_is_our_own`]
 - **Two sessions were both told that they had started a job.** They had opened the same new key at the same moment, and
   only the plan of the first one counted. The second is now told that the job exists. There is no test for this one.
 - **One yes approved everything that was asked after it.** `job_wait` took the last step of the job for the wait that it

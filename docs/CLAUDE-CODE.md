@@ -276,7 +276,9 @@ itself, which takes three more. A `kin mcp` in any session of yours keeps it ope
 
 If the store does not answer within 2 seconds (5 in a cluster, which may be choosing a leader), the call goes on without a
 journal. You are told once, and the hook leaves the store alone for 30 seconds at a time. A broken journal never stops a
-session, but what the session does meanwhile is missing from the recap.
+session, but what the session does meanwhile is missing from the recap. The hook notes this in a folder that only you
+can write to, in `$XDG_RUNTIME_DIR` or in the temporary folder. If it cannot have one, it tries the store at every
+action, and tells you every time.
 
 ## Limits
 

@@ -28,7 +28,7 @@ clap = { version = "4", features = ["derive"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 hyper = { version = "1", default-features = false, features = ["http1", "server"] }
 hyper-util = { version = "0.1", default-features = false, features = ["service", "tokio"] }
-nix = { version = "0.31", default-features = false, features = ["fs", "process", "resource", "signal"] }
+nix = { version = "0.31", default-features = false, features = ["fs", "process", "resource", "signal", "user"] }
 postcard.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
 serde.workspace = true

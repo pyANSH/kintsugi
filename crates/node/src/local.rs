@@ -16,6 +16,7 @@ use kintsugi_core::engine::{
     ClientId, Command, Engine, Envelope, HostClock, Millis, Query, QueryReply, Reply, Run, RunId,
 };
 use kintsugi_core::raft::{Config, Payload, Raft, Role, Snapshot};
+use nix::unistd::geteuid;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::fs::{self, DirBuilder, File};
@@ -105,6 +106,28 @@ pub fn private_dir(dir: &Path) -> io::Result<()> {
         fs::set_permissions(dir, rights)?;
     }
     Ok(())
+}
+
+/// A folder for files that are not for the data folder. Everybody on the machine can write into the shared temporary
+/// one, and what has our name there may be from somebody else. `None`: there is no folder that is ours alone.
+pub fn own_folder() -> Option<PathBuf> {
+    own_folder_in(std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from), &std::env::temp_dir())
+}
+
+/// `login`: the folder of the login session, which not every system has.
+fn own_folder_in(login: Option<PathBuf>, shared: &Path) -> Option<PathBuf> {
+    let user = geteuid().as_raw();
+    // Nor a link, which could lead anywhere.
+    let is_ours = |dir: &Path| {
+        fs::symlink_metadata(dir).is_ok_and(|dir| dir.is_dir() && dir.uid() == user && dir.mode() & 0o022 == 0)
+    };
+    let dir = match login.filter(|dir| dir.is_absolute() && is_ours(dir)) {
+        Some(login) => login.join("kintsugi"),
+        None => shared.join(format!("kintsugi-{user}")),
+    };
+    // Mostly it is there already, and what is there is looked at anyway.
+    let _ = DirBuilder::new().mode(0o700).create(&dir);
+    is_ours(&dir).then_some(dir)
 }
 
 /// Ctrl-Z, which stops a whole process group. A process that is stopped with the store open locks out every other session,
@@ -602,6 +625,36 @@ mod tests {
         let passed = Store::open(&dir).unwrap().engine.clock() - ahead;
         assert!(passed < 2 * QUARTER + 60_000, "{passed}");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_a_folder_that_is_ours_alone_is_our_own() {
+        let shared = folder("own");
+        let (login, own) = (shared.join("login"), shared.join(format!("kintsugi-{}", geteuid())));
+        let rights = |dir: &Path, mode| fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
+        fs::create_dir_all(&login).unwrap();
+        rights(&login, 0o700);
+        for _ in 0..2 {
+            assert_eq!(own_folder_in(Some(login.clone()), &shared), Some(login.join("kintsugi")));
+            assert_eq!(own_folder_in(None, &shared), Some(own.clone()));
+        }
+        assert_eq!([&own, &login.join("kintsugi")].map(|dir| fs::metadata(dir).unwrap().mode() & 0o777), [0o700; 2]);
+        // Of another user, not a whole path, not there, or open to others.
+        rights(&login, 0o777);
+        let others = if geteuid().is_root() { "/nowhere" } else { "/" };
+        for login in [others.into(), "login".into(), shared.join("none"), login] {
+            assert_eq!(own_folder_in(Some(login), &shared), Some(own.clone()));
+        }
+
+        rights(&own, 0o770);
+        assert_eq!(own_folder_in(None, &shared), None);
+        fs::remove_dir(&own).unwrap();
+        std::os::unix::fs::symlink(shared.join("login/kintsugi"), &own).unwrap();
+        assert_eq!(own_folder_in(None, &shared), None);
+        fs::remove_file(&own).unwrap();
+        fs::write(&own, "").unwrap();
+        assert_eq!(own_folder_in(None, &shared), None);
+        fs::remove_dir_all(shared).unwrap();
     }
 
     #[test]

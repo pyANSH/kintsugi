@@ -24,7 +24,7 @@
 //! one exception, and it is the point of the whole thing: a session whose job was taken over by another is stopped.
 use crate::cluster::{vitality, Home};
 use crate::crc::crc32c;
-use crate::local::{ctrl_z, private_dir};
+use crate::local::{ctrl_z, own_folder, private_dir};
 use crate::mcp::effects::{ends_of, Call, BACKGROUND};
 use crate::mcp::journal::{clip, Handle, Journal, No, Plan, MAX_GOAL};
 use crate::mcp::store::{Place, Store};
@@ -251,11 +251,12 @@ impl SessionFiles {
         self.dir.join(format!("{}.{:08x}.held", self.id, crc32c(0, agent.as_bytes())))
     }
 
-    /// Exists while the store is away. Not in the data folder, which may be what is away.
-    fn away(&self) -> PathBuf {
-        std::env::temp_dir().join(format!("kin-hook-{}.away", self.id))
+    /// Exists while the store is away. Not in the data folder, which may be what is away. Whoever can make this file
+    /// switches the journal off, and everybody can read the id of the session. So without a folder of our own there is
+    /// none.
+    fn away(&self) -> Option<PathBuf> {
+        Some(own_folder()?.join(format!("kin-hook-{}.away", self.id)))
     }
-
 }
 
 const SETTINGS: &str = ".settings.json";
@@ -406,7 +407,7 @@ async fn answer(args: &Args, place: &Place, event: &Value) -> Option<Value> {
     }
 
     let marker = hook.files.away();
-    let away = fs::metadata(&marker).and_then(|m| m.modified()).ok();
+    let away = marker.as_ref().and_then(|marker| fs::metadata(marker).and_then(|m| m.modified()).ok());
     if away.is_some_and(|since| since.elapsed().is_ok_and(|age| age < LEAVE_ALONE)) {
         return None;
     }
@@ -418,7 +419,7 @@ async fn answer(args: &Args, place: &Place, event: &Value) -> Option<Value> {
     let done = timeout(patience, hook.handle()).await;
     let why = match done.unwrap_or_else(|_| Err(No::Down(format!("no answer within {patience:?}")))) {
         Ok(said) => {
-            if away.is_some() && fs::remove_file(&marker).is_ok() && said.is_none() {
+            if away.is_some() && marker.is_some_and(|marker| fs::remove_file(marker).is_ok()) && said.is_none() {
                 return Some(json!({ "systemMessage": "kin hook: the journal is back" }));
             }
             return said;
@@ -438,15 +439,19 @@ async fn answer(args: &Args, place: &Place, event: &Value) -> Option<Value> {
         Err(No::Refused(why)) => why,
         Err(why @ No::Busy) => why.to_string(),
     };
-    // Creating it is what decides who says so.
-    let first = OpenOptions::new().write(true).create_new(true).open(&marker).is_ok();
-    if !first {
-        let _ = File::create(&marker);
-        return None;
-    }
+    // Creating it is what decides who says so. If it cannot be created, everybody does.
+    let marked = marker.as_ref().map(|marker| (marker, OpenOptions::new().write(true).create_new(true).open(marker)));
+    let again = match marked {
+        Some((_, Ok(_))) => format!("every {} s", LEAVE_ALONE.as_secs()),
+        Some((marker, Err(e))) if e.kind() == io::ErrorKind::AlreadyExists => {
+            let _ = File::create(marker);
+            return None;
+        }
+        _ => "at every action".to_owned(),
+    };
     Some(json!({ "systemMessage": format!(
         "kin hook: the journal does not work, and this session goes on without it: {why}. What it does meanwhile will be \
-         missing from the recap. Tried again every {} s", LEAVE_ALONE.as_secs()
+         missing from the recap. Tried again {again}"
     )}))
 }
 

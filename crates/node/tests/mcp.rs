@@ -2,9 +2,10 @@
 use kintsugi_core::engine::{Command as Cmd, Reply, RunStatus};
 use kintsugi_node::local::Local;
 use serde_json::{json, Value};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -629,6 +630,7 @@ impl Hooks<'_> {
             .arg(self.dir)
             .args(self.options)
             .env("TMPDIR", self.dir)
+            .env_remove("XDG_RUNTIME_DIR")
             .env_remove("CLAUDE_PROJECT_DIR")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -849,8 +851,8 @@ fn a_store_that_does_not_answer_slows_nothing_down_and_is_reported_once() {
     assert!(began.elapsed() < Duration::from_secs(6), "{:?}", began.elapsed());
 
     // It is tried again after a while, and still not reported twice.
-    let files = fs::read_dir(&dir.0).unwrap().map(|e| e.unwrap().path());
-    let marker = files.into_iter().find(|p| p.extension().is_some_and(|e| e == "away")).unwrap();
+    let marker = fs::read_dir(own_folder(&dir.0)).unwrap().next().unwrap().unwrap().path();
+    assert_eq!((rights(&own_folder(&dir.0)), marker.extension()), (0o700, Some(OsStr::new("away"))));
     let a_minute_ago = std::time::SystemTime::now() - Duration::from_secs(60);
     let age = || fs::File::options().write(true).open(&marker).unwrap().set_modified(a_minute_ago).unwrap();
     age();
@@ -861,6 +863,32 @@ fn a_store_that_does_not_answer_slows_nothing_down_and_is_reported_once() {
     hooks.after("t8", "send d", "");
     assert!(!marker.exists());
     has(context(&hooks.send("SessionStart", json!({ "source": "compact" }))), &["send d"]);
+}
+
+/// What `kin` keeps outside the data folder, if this is the temporary folder.
+fn own_folder(temporary: &Path) -> PathBuf {
+    temporary.join(format!("kintsugi-{}", fs::metadata(temporary).unwrap().uid()))
+}
+
+#[test]
+fn a_hook_without_a_folder_of_its_own_tries_and_warns_every_time() {
+    let dir = Folder::new();
+    let hooks = Hooks { dir: &dir.0, id: "s", options: &[] };
+    // Somebody else could put a marker there.
+    fs::create_dir(own_folder(&dir.0)).unwrap();
+    fs::set_permissions(own_folder(&dir.0), fs::Permissions::from_mode(0o777)).unwrap();
+    let mut holder = Session::start(&dir.0);
+    has(holder.call("jobs", json!({})).unwrap(), &["No open jobs"]);
+    hooks.prompt("g");
+    signal(holder.kin.id(), "-STOP");
+    for id in ["t1", "t2"] {
+        let said = hooks.before(id, "send a");
+        has(said["systemMessage"].as_str().unwrap(), &["goes on without it", "Tried again at every action"]);
+    }
+    signal(holder.kin.id(), "-CONT");
+    hooks.run("t3", "send b", "");
+    assert!(fs::read_dir(own_folder(&dir.0)).unwrap().next().is_none());
+    has(context(&hooks.send("SessionStart", json!({ "source": "compact" }))), &["send b"]);
 }
 
 #[test]
@@ -1197,7 +1225,7 @@ case "$said" in *'"continue":false'*)
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
     let mut kin = Command::new(KIN);
     kin.arg("run").args(if options.contains(&"--key") { &[][..] } else { &["--key", "k"] }).arg("--data").arg(data).arg("--claude").arg(&fake).args(options);
-    kin.env("ANTHROPIC_API_KEY", "sk-forgotten");
+    kin.env("ANTHROPIC_API_KEY", "sk-forgotten").env("TMPDIR", dir).env_remove("XDG_RUNTIME_DIR");
     kin
 }
 
@@ -1374,6 +1402,27 @@ fn kin_run_starts_nothing_that_is_not_the_subscription() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
+/// Everybody on the machine can read the id of a session of `kin run`, and write into the shared temporary folder.
+#[test]
+fn nobody_else_can_switch_the_journal_off() {
+    let own = r#"OWN="$TMPDIR/kintsugi-$(id -u)"; marker="kin-hook-$ID.away""#;
+    for stranger in [
+        r#"touch "$TMPDIR/$marker""#,
+        r#"mkdir -m 777 "$OWN"; touch "$OWN/$marker""#,
+        r#"mkdir "$TMPDIR/theirs"; touch "$TMPDIR/theirs/$marker"; ln -s "$TMPDIR/theirs" "$OWN""#,
+    ] {
+        let dir = Folder::new();
+        let first = format!(r#"{own}; {stranger}; send a; sent a; kill -9 $$"#);
+        let script = format!(
+            r#"[ -e "$DIR/once" ] || {{ touch "$DIR/once"; {first}; }}
+            hook Stop '"last_assistant_message":"JOB DONE"'"#
+        );
+        let out = kin_run(&dir.0, &script);
+        assert!(out.status.success(), "{stranger}: {}", String::from_utf8_lossy(&out.stderr));
+        has(fs::read_to_string(dir.0.join("prompt")).unwrap(), &["except what FAILED:\nsend a"]);
+    }
+}
+
 /// The project has `kin hook --key mine` in its settings, for the sessions of a person. Claude Code runs both.
 #[test]
 fn the_hooks_of_the_project_leave_a_session_of_kin_run_alone() {
@@ -1458,7 +1507,9 @@ fn kin_run_waits_for_a_session_that_has_only_the_hooks() {
     let script = event("UserPromptSubmit", json!({ "prompt": "the goal" }))
         + &event("PreToolUse", call("t1", "./deploy prod"))
         + "echo; exec sleep 60";
-    let mut person = Command::new("sh").arg("-c").arg(script).stdout(Stdio::piped()).spawn().unwrap();
+    let mut person = Command::new("sh");
+    person.arg("-c").arg(script).env("TMPDIR", &dir.0).env_remove("XDG_RUNTIME_DIR").stdout(Stdio::piped());
+    let mut person = person.spawn().unwrap();
     let mut said = String::new();
     // The context at the first prompt, and the line after both hooks.
     BufReader::new(person.stdout.take().unwrap()).read_line(&mut said).unwrap();
@@ -1539,6 +1590,7 @@ fn a_new_kin_in_the_place_of_the_old_one_does_not_end_kin_run() {
     drop(kin_run_command(&dir.0, &[], script));
     let mut run = Command::new(&kin);
     run.args(["run", "--key", "k", "--data"]).arg(&dir.0).arg("--claude").arg(dir.0.join("claude.sh")).args(["--", "g"]);
+    run.env("TMPDIR", &dir.0).env_remove("XDG_RUNTIME_DIR");
     assert!(run.output().unwrap().status.success());
     let given = ["settings", "args"].map(|name| fs::read_to_string(dir.0.join(name)).unwrap()).concat();
     assert!(!given.contains("(deleted)") && given.contains(kin.to_str().unwrap()), "{given}");
