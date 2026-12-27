@@ -42,11 +42,14 @@ prints its result again, and other work needs another key.
 | 75 | usage limit reached, without `--wait`. The job stays open; it says when to run the same command again |
 | 130, 143 | stopped by Ctrl-C or SIGTERM, and the session with it. The job stays open |
 
-It removes `ANTHROPIC_API_KEY` and its relatives from the environment of `claude`. Before each session it asks `claude auth
-status`, and starts none if a key or a cloud such as Bedrock would pay for it. Claude does not say everything there. So the
-hook that runs before the first request looks as well, and ends the session if any settings, those of the project too, brought
-a key, a cloud or the token of a gateway. So forgotten keys do not turn a subscription job into an API bill. If something has
-switched the hooks off, `kin run` stops at the first answer.
+It removes `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK` and their relatives from the environment
+of `claude`. Before each session it asks `claude auth status`, and starts none if a key or a cloud such as Bedrock would
+pay for it. Claude does not say everything there. So the hook that runs before the first request looks for the same
+variables, and ends the session if any settings, those of the project too, brought a key, a cloud, or the address or
+token of a gateway. So forgotten keys do not turn a subscription job into an API bill. If something has switched the
+hooks off, `kin run` stops at the first answer.
+
+If nobody reads its messages any more, as after `kin run .. 2>&1 | head`, the job goes on without them.
 
 ### Through a usage limit, without you
 

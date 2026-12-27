@@ -231,9 +231,11 @@ session that wakes up is fenced. Results over 4 KiB go to a file, and the journa
 checksum.
 
 `kin run --key K [--max-restarts N] -- "<goal>"` drives `claude -p` headless, on the login the CLI already has, and starts
-it again after a crash until the job is closed. It never needs `ANTHROPIC_API_KEY`, and removes it from the child's
-environment so a forgotten key cannot turn subscription work into API billing. When the usage limit is reached it stops,
-keeps the job open and says so, and the next start resumes; with `--wait` it waits and goes on by itself.
+it again after a crash until the job is closed. It never needs `ANTHROPIC_API_KEY`. It removes this and every other
+variable that names a key, a cloud or a gateway from the child's environment, so a forgotten one cannot turn
+subscription work into API billing. Its hook looks for the same variables, which settings can bring back. A worker with
+`--provider claude` removes them too. When the usage limit is reached `kin run` stops, keeps the job open and says so,
+and the next start resumes; with `--wait` it waits and goes on by itself.
 
 `tests/e2e-claude.sh` tests this with real Claude Code on the subscription: jobs whose side effects are counted, the
 session and `kin` killed with `kill -9` in the middle, and a new session. It fails unless every effect happened once and

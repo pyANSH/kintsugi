@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
@@ -1212,7 +1213,7 @@ send() {{ hook PreToolUse "\"tool_name\":\"Bash\",\"tool_use_id\":\"$1\",\"tool_
 sent() {{ hook PostToolUse "\"tool_name\":\"Bash\",\"tool_use_id\":\"$1\",\"tool_response\":{{\"stdout\":\"\"}}"; }}
 theirs() {{ printf '%s' "{{\"session_id\":\"$ID\",\"hook_event_name\":\"$1\",$2}}" | "$KIN" hook --key mine --data "$DATA"; }}
 # What the settings of a project do to the environment.
-[ -n "$GATEWAY" ] && export ANTHROPIC_AUTH_TOKEN="$GATEWAY"
+[ -n "$SETTING" ] && export "$SETTING"
 [ -n "$NO_HOOKS" ] || said=$(hook UserPromptSubmit '"prompt":"the goal"')
 case "$said" in *'"continue":false'*)
     printf '%s\n' "$said" | sed 's/.*"stopReason":"\([^"]*\)".*/{{"type":"system","subtype":"informational","content":"Operation stopped by hook: \1"}}/'
@@ -1384,7 +1385,9 @@ fn kin_run_starts_nothing_that_is_not_the_subscription() {
         kin_run_command(&dir.0, &[], "touch \"$DIR/began\"").args(["--", "g"]).env(name, value).output().unwrap()
     };
     for (name, value, who) in [
-        ("GATEWAY", "token", "ANTHROPIC_AUTH_TOKEN"),
+        ("SETTING", "ANTHROPIC_AUTH_TOKEN=token", "ANTHROPIC_AUTH_TOKEN"),
+        ("SETTING", "ANTHROPIC_BASE_URL=http://gateway", "ANTHROPIC_BASE_URL"),
+        ("SETTING", "CLAUDE_CODE_USE_VERTEX=1", "CLAUDE_CODE_USE_VERTEX"),
         ("LOGIN", "api_key", "an API key"),
         ("CLOUD", "bedrock", "bill bedrock"),
     ] {
@@ -1396,10 +1399,27 @@ fn kin_run_starts_nothing_that_is_not_the_subscription() {
     let out = kin_run_command(&dir.0, &[], "").args(["--", "g", "--output-format", "json"]).output().unwrap();
     has(String::from_utf8_lossy(&out.stderr), &["leave out --output-format"]);
     assert!(!dir.0.join("began").exists());
-    // The token of a subscription, wherever it is from.
+    // The token of a subscription, wherever it is from, and a setting that only sounds like a cloud.
     let done = r#"hook Stop '"last_assistant_message":"JOB DONE"'"#;
-    let out = kin_run_command(&dir.0, &[], done).args(["--", "g"]).env("LOGIN", "oauth_token").output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    for (key, name, value) in [
+        ("token", "LOGIN", "oauth_token"),
+        ("tool", "SETTING", "CLAUDE_CODE_USE_POWERSHELL_TOOL=1"),
+        ("off", "SETTING", "CLAUDE_CODE_USE_BEDROCK=0"),
+    ] {
+        let out = kin_run_command(&dir.0, &["--key", key], done).args(["--", "g"]).env(name, value).output().unwrap();
+        assert!(out.status.success(), "{key}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+/// The names and values of variables are bytes. The hook is the last one to see what the settings of a project add.
+#[test]
+fn a_variable_that_is_not_utf_8_does_not_blind_the_hook() {
+    let dir = Folder::new();
+    let mut kin = kin_run_command(&dir.0, &[], "touch \"$DIR/began\"");
+    kin.args(["--", "g"]).env("NAME", OsStr::from_bytes(b"caf\xe9")).env("SETTING", "ANTHROPIC_AUTH_TOKEN=token");
+    let out = kin.output().unwrap();
+    has(String::from_utf8_lossy(&out.stderr), &["would bill ANTHROPIC_AUTH_TOKEN"]);
+    assert!(out.status.code() == Some(1) && !dir.0.join("began").exists());
 }
 
 /// Everybody on the machine can read the id of a session of `kin run`, and write into the shared temporary folder.

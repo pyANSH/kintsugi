@@ -285,10 +285,23 @@ pub fn program() -> crate::Result<&'static str> {
     Ok(PATH.get_or_init(find).as_deref().ok_or("the path of kin is not known, or not UTF-8")?)
 }
 
-/// Whether this variable makes Claude Code bill somebody by the token.
+/// Whether this variable makes Claude Code bill somebody by the token, or send its login elsewhere, instead of using
+/// the subscription. A name that is not known here counts too, since it may be that of a new cloud.
 fn bills(name: &str, value: &str) -> bool {
     let is_set = !["", "0", "false"].contains(&value);
-    is_set && (["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"].contains(&name) || name.starts_with("CLAUDE_CODE_USE_"))
+    let is_free = name.contains("MODEL") || FREE.contains(&name);
+    is_set && !is_free && PAYERS.iter().any(|begin| name.starts_with(begin))
+}
+
+/// The beginnings of the names that count, and the names among them that cost nothing.
+const PAYERS: [&str; 3] = ["ANTHROPIC_", "CLAUDE_CODE_USE_", "CLAUDE_CODE_API_KEY_FILE"];
+const FREE: [&str; 4] =
+    ["ANTHROPIC_LOG", "ANTHROPIC_BETAS", "CLAUDE_CODE_USE_POWERSHELL_TOOL", "CLAUDE_CODE_USE_COWORK_PLUGINS"];
+
+/// The variables of this process that `claude` must not get. Others may not be UTF-8.
+pub fn payers() -> impl Iterator<Item = String> {
+    let all = std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value)));
+    all.filter(|(name, value)| bills(name, &value.to_string_lossy())).map(|(name, _)| name)
 }
 
 /// What a hook says before the first request if that would not go to the subscription, and what `kin run` hears then.
@@ -378,7 +391,7 @@ async fn answer(args: &Args, place: &Place, event: &Value) -> Option<Value> {
     }
     if args.unattended && name == "UserPromptSubmit" {
         // `kin run` has taken these out of the environment, so they are from some settings, whichever they are.
-        let (payer, _) = std::env::vars().find(|(name, value)| bills(name, value))?;
+        let payer = payers().next()?;
         return Some(stop(name, &format!("kin hook: {WOULD_BILL}{payer}")));
     }
     // Most calls are none of our business, and those must not even open the store.
@@ -887,6 +900,32 @@ mod tests {
         assert!(scope.covers("Skill", &input) && scope.covers("WebFetch", &input) && !scope.covers("Read", &input));
         assert!(!scope.covers("Bash", &json!({ "command": "make test" })));
         assert_eq!(scope.options(), ["--tools", "Skill|WebFetch", "--repeatable", "make test"]);
+    }
+
+    #[test]
+    fn what_costs_money_is_told_from_what_sounds_like_it() {
+        for name in [
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_BASE_URL",
+            "ANTHROPIC_PROFILE",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDE_CODE_USE_A_NEW_CLOUD",
+            "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
+        ] {
+            assert!(bills(name, "1") && !bills(name, "") && !bills(name, "0"), "{name}");
+        }
+        for name in [
+            "ANTHROPIC_MODEL",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+            "ANTHROPIC_LOG",
+            "CLAUDE_CODE_USE_POWERSHELL_TOOL",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "CLAUDE_CODE_API_KEY_HELPER_TTL_MS",
+            "PATH",
+        ] {
+            assert!(!bills(name, "1"), "{name}");
+        }
     }
 
     #[test]

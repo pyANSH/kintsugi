@@ -365,12 +365,6 @@ fn say(text: &str) {
     eprintln!("kin run: {text}");
 }
 
-/// Variables that make Claude Code bill somebody by the token, or send its login elsewhere, instead of using the
-/// subscription. The names of models stay.
-fn bills(name: &str) -> bool {
-    (name.starts_with("ANTHROPIC_") && !name.contains("MODEL")) || name.starts_with("CLAUDE_CODE_USE_")
-}
-
 /// `recap`: what earlier sessions did, if there were any.
 fn prompt(key: &str, goal: &str, recap: Option<&str>) -> String {
     let mut text = format!(
@@ -421,17 +415,15 @@ fn with_settings(options: &[OsString], ours: Value) -> Result<(Vec<OsString>, Va
 fn claude(args: &Args, settings: &Path) -> Command {
     let mut command = Command::new(&args.claude);
     command.arg("--settings").arg(settings).stdout(Stdio::piped()).kill_on_drop(true);
-    for (name, _) in std::env::vars_os().filter(|(name, _)| name.to_str().is_some_and(bills)) {
+    for name in hook::payers() {
         command.env_remove(name);
     }
     command.env_remove(DETACHED);
     command
 }
 
-/// `Err` if `claude` says that it would not use a subscription. Its settings can name a key or a cloud too. It does not
-/// look into those of the project here, nor tell the token of a gateway from that of a subscription: the hook does that.
-/// This makes no request.
-async fn check_login(args: &Args, settings: &Path, options: &[OsString]) -> Result<()> {
+/// `claude` as a session with these settings has it, for [`check_login`].
+fn same_login(args: &Args, settings: &Path, options: &[OsString]) -> Command {
     let mut command = claude(args, settings);
     // They decide which settings count.
     for (n, option) in options.iter().enumerate() {
@@ -441,6 +433,13 @@ async fn check_login(args: &Args, settings: &Path, options: &[OsString]) -> Resu
             _ => {}
         }
     }
+    command
+}
+
+/// `Err` if this `claude` says that it would not use a subscription. Its settings can name a key or a cloud too. It
+/// does not look into those of the project here, nor tell the token of a gateway from that of a subscription: the hook
+/// does that. This makes no request.
+pub async fn check_login(mut command: Command) -> Result<()> {
     command.args(["auth", "status"]).stdin(Stdio::null()).stderr(Stdio::null());
     // Another version may not know the command. Then the session itself has to tell.
     let Ok(Ok(out)) = timeout(Duration::from_secs(20), command.output()).await else { return Ok(()) };
@@ -509,7 +508,7 @@ impl Session {
         let (options, settings) = with_settings(options, hook::hooks(place, &own, &args.scope)?)?;
         // In a file, because everybody can read a command line, and there may be secrets in the settings.
         let settings = Settings::write(&files, &settings)?;
-        check_login(args, &settings.0, &options).await?;
+        check_login(same_login(args, &settings.0, &options)).await?;
         let [store, path] = place.options()?;
         let config = json!({ "mcpServers": { "kintsugi": {
             "command": program()?,
@@ -793,12 +792,6 @@ mod tests {
         assert!(Session::default().hear(&init("none"), &ALL).is_ok());
         for source in ["ANTHROPIC_API_KEY", "apiKeyHelper", "/login managed key"] {
             assert!(Session::default().hear(&init(source), &ALL).unwrap_err().to_string().contains(source));
-        }
-        for name in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK"] {
-            assert!(bills(name), "{name}");
-        }
-        for name in ["ANTHROPIC_MODEL", "CLAUDE_CODE_OAUTH_TOKEN", "PATH"] {
-            assert!(!bills(name), "{name}");
         }
     }
 

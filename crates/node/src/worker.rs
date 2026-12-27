@@ -8,9 +8,11 @@
 use crate::client::{self, reason, Client};
 use crate::cluster::Cluster;
 use crate::crc::crc32c;
+use crate::hook::payers;
 use crate::http::MAX_BODY;
 use crate::ledger::{Fence, FenceReply, Mail, MailReply, Opening, Transfer, TransferReply};
-use crate::local::random;
+use crate::local::{own_folder, random};
+use crate::run::check_login;
 use crate::Result;
 use clap::ValueEnum;
 use kintsugi_core::agent::Action;
@@ -54,7 +56,7 @@ pub enum Provider {
     Scripted,
     /// A model on this machine, through Ollama.
     Ollama,
-    /// `claude -p` on the subscription the CLI is logged in with. Never an API key.
+    /// `claude -p` on the subscription the CLI is logged in with. Never an API key or a cloud.
     Claude,
 }
 
@@ -305,6 +307,8 @@ struct World {
     script: Services,
     /// Accounts known to exist at the ledger.
     opened: BTreeSet<String>,
+    /// Claude Code has said that it uses the subscription.
+    login: bool,
 }
 
 /// Why the ledger gave no usable answer.
@@ -361,6 +365,7 @@ impl World {
             model,
             script: Services::new(Rng::new(random()?)),
             opened: BTreeSet::new(),
+            login: false,
         })
     }
 
@@ -481,7 +486,13 @@ impl World {
         let (prompt, schema) = prompt(verb, &call.input);
         let asked = timeout(MODEL_TIMEOUT, async {
             match self.provider {
-                Provider::Claude => claude(self.model.as_deref(), &prompt, &schema).await,
+                Provider::Claude => {
+                    if !self.login {
+                        check_login(claude_program()?).await?;
+                        self.login = true;
+                    }
+                    claude(self.model.as_deref(), &prompt, &schema).await
+                }
                 _ => ollama(&self.http, self.model.as_deref(), &prompt, &schema).await,
             }
         });
@@ -558,19 +569,26 @@ async fn ollama(http: &reqwest::Client, model: Option<&str>, prompt: &str, schem
     Ok(Completion { text, tokens: count("prompt_eval_count") + count("eval_count") })
 }
 
+/// Claude Code with the login it has, and nothing else that could pay. It takes settings from the folder it is in, even
+/// in safe mode, and those can send the login to somebody else. So nobody else may be able to write there.
+fn claude_program() -> Result<tokio::process::Command> {
+    let folder = own_folder().ok_or("there is no temporary folder for claude that only this user can write to")?;
+    let mut command = tokio::process::Command::new("claude");
+    command.arg("--safe-mode").current_dir(folder).kill_on_drop(true);
+    for name in payers() {
+        command.env_remove(name);
+    }
+    Ok(command)
+}
+
 /// One question to Claude Code, without tools, settings or a saved session.
 async fn claude(model: Option<&str>, prompt: &str, schema: &Value) -> Result<Completion> {
-    let mut child = tokio::process::Command::new("claude")
+    let mut child = claude_program()?
         .args(["-p", "--output-format", "json", "--model", model.unwrap_or("haiku"), "--tools", ""])
-        .args(["--safe-mode", "--no-session-persistence", "--json-schema", &schema.to_string()])
-        // A key that lies around would turn work on the subscription into work that is billed.
-        .env_remove("ANTHROPIC_API_KEY")
-        .env_remove("ANTHROPIC_AUTH_TOKEN")
-        .current_dir(std::env::temp_dir())
+        .args(["--no-session-persistence", "--json-schema", &schema.to_string()])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
         .spawn()
         .map_err(|e| format!("cannot start claude: {e}"))?;
     if let Some(mut stdin) = child.stdin.take() {

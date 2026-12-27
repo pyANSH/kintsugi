@@ -140,6 +140,18 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
   did not start, and a hunt ended without the file with its find. All of them now go on in silence. Only commands that
   have nothing left to do but print still end there. [`kin_run_goes_on_when_nobody_reads_what_it_says`,
   `a_reader_who_is_gone_does_not_end_what_runs_long`, `a_hunt_goes_on_when_nobody_reads_what_it_says`]
+- **A worker with `--provider claude` could bill a cloud account.** It took two names of keys out of the environment of
+  `claude`, `kin run` took more, and its hook looked for a third set. So `CLAUDE_CODE_USE_BEDROCK` and
+  `ANTHROPIC_BASE_URL` reached the `claude` of the worker, and a gateway in the settings of a project got past the hook,
+  which on the other hand stopped a session for `CLAUDE_CODE_USE_POWERSHELL_TOOL`. There is one list now, and before its
+  first question a worker asks `claude` which login it would use, as `kin run` does.
+  [`a_worker_with_claude_uses_the_subscription_or_nothing`, `kin_run_starts_nothing_that_is_not_the_subscription`,
+  `what_costs_money_is_told_from_what_sounds_like_it`]
+- **Another user could send the login of that worker elsewhere.** The worker started `claude` in the shared temporary
+  folder, and Claude Code takes settings from the folder it is in, with `--safe-mode` too. A file
+  `/tmp/.claude/settings.json` with an `ANTHROPIC_BASE_URL` was enough: a request with the key of the test went to that
+  address. `claude` now starts in a folder that only its user can write to.
+  [`a_worker_with_claude_uses_the_subscription_or_nothing`, `only_a_folder_that_is_ours_alone_is_our_own`]
 - **After an upgrade a running `kin lab` could break a node and not mend it.** It looked for its program under a name
   that now belonged to another file. [`a_lab_whose_program_was_replaced_can_still_mend`]
 
@@ -166,6 +178,9 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
   outlasted a wait for an approval, however long that was. Then `kin run` took the job from the session that had been
   asked and had gone on. The first wait of any kind now ends that right.
   [`the_right_to_take_a_job_ends_with_the_first_wait`]
+- **One odd variable blinded the hook.** A variable that is not UTF-8 made it panic before it had looked for one that
+  costs money. Claude Code goes on after such a failure, so the last guard against an API bill was gone.
+  [`a_variable_that_is_not_utf_8_does_not_blind_the_hook`]
 - **Two sessions were both told that they had started a job.** They had opened the same new key at the same moment, and
   only the plan of the first one counted. The second is now told that the job exists. There is no test for this one.
 - **One yes approved everything that was asked after it.** `job_wait` took the last step of the job for the wait that it
