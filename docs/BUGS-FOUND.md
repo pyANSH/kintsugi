@@ -100,6 +100,12 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
   votes came too late, again and again. The digest is now made only for those who ask for it, on another thread.
   Snapshots are written there too. [`a_large_log_is_folded_early_and_a_large_state_holds_nobody_up`,
   `the_log_goes_on_while_a_snapshot_is_written`]
+- **Two nodes could write in one folder.** A node that was told to stop gave up its pid file and the lock of its folder,
+  and only then waited for the thread that still wrote a snapshot. With a slow disk or a large state, `kin up` started
+  the next node meanwhile. Both used the same temporary file, and the new node ended when the old one took it away. Now
+  the thread that writes the snapshot shares the lock, the pid file is held until the process has ended, and a node
+  that stops leaves its snapshot unfinished. [`a_node_keeps_its_locks_for_as_long_as_it_can_write`,
+  `a_directory_is_in_use_until_its_snapshot_is_written`]
 - **Large requests filled the memory.** The log was folded into a snapshot every 10,000 entries, however large they
   were, so it could grow to gigabytes. Now bytes count as well.
   [`a_large_log_is_folded_early_and_a_large_state_holds_nobody_up`, `bytes_are_counted_from_the_newest_snapshot`]

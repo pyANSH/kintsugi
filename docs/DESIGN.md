@@ -163,6 +163,8 @@ by server-sent events.
   there. Told something else, it replaces the workers that run.
 - One task per node owns Raft and the engine, so nothing slow may run there. Snapshots and digests are made from a copy of
   the state on another thread; the copy shares all runs that do not change.
+- A node that is told to stop ends without waiting for a snapshot that it is writing. Its pid file and the lock of its
+  folder are held until none of its threads can write any more. `kin down` kills a process that has not ended after 5 s.
 - A snapshot is due after 10,000 entries, or after 64 MiB of log, or if half of the last snapshot is more than that, after
   that many bytes.
 - What `kin up` writes is for its owner only, since the id of the cluster is in many places.

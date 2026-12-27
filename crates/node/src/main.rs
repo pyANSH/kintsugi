@@ -261,23 +261,28 @@ struct Hidden {
 }
 
 impl Hidden {
-    /// To be kept for as long as the process lives.
-    fn obey(self) -> Result<Option<PidFile>> {
+    fn obey(self) -> Result<()> {
         self.parent.map(torture::die_with).transpose()?;
-        self.pid_file.map(|p| PidFile::claim(&p)).transpose()
+        if let Some(path) = self.pid_file {
+            // Never let go of. Other threads may still write when `main` is through, and whoever finds the file free
+            // starts a successor. The system frees it when the last thread has ended.
+            std::mem::forget(PidFile::claim(&path)?);
+        }
+        Ok(())
     }
 }
 
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
-    match execute(cli).await {
-        Ok(code) => code,
-        Err(e) => {
-            eprintln!("kin: {e}");
-            ExitCode::FAILURE
-        }
+    let is_node = matches!(cli.command, Command::Node(_));
+    let ended = execute(cli).await.inspect_err(|e| eprintln!("kin: {e}"));
+    if is_node {
+        // It may be writing a snapshot, or making an answer or a digest. Returning would wait for that, and nobody
+        // needs it any more. The next start deletes what there is of the snapshot.
+        std::process::exit(ended.is_err().into());
     }
+    ended.unwrap_or(ExitCode::FAILURE)
 }
 
 async fn execute(cli: Cli) -> Result<ExitCode> {
@@ -321,13 +326,13 @@ async fn execute(cli: Cli) -> Result<ExitCode> {
         Command::Replay { file } => return replay(&file),
         Command::Lab { page, port } => lab::main(&home, page, port).await?,
         Command::Node(Node { id, init, trusted_network, snapshot_every, hidden }) => {
-            let _held = hidden.obey()?;
+            hidden.obey()?;
             let (cluster, token) = access(&home)?;
             let dir = home.node(id);
             server::main(server::Options { cluster, id, dir, token, init, trusted_network, snapshot_every }).await?;
         }
         Command::Worker(Worker { id, model: Model { provider, model }, lease_ms, hidden }) => {
-            let _held = hidden.obey()?;
+            hidden.obey()?;
             let (cluster, token) = access(&home)?;
             let lease = Duration::from_millis(lease_ms);
             tokio::select! {
@@ -403,7 +408,7 @@ fn client(home: &Home) -> Result<Client> {
 }
 
 async fn serve_ledger(home: &Home, args: LedgerArgs) -> Result<()> {
-    let _held = args.hidden.obey()?;
+    args.hidden.obey()?;
     let (Cluster { ledger: address, .. }, token) = access(home)?;
     let open = if args.forget_keys { Ledger::open_forgetful } else { Ledger::open };
     let ledger = open(home.ledger()).map_err(|e| format!("{}: {e}", home.ledger().display()))?;

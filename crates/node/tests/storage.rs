@@ -432,6 +432,19 @@ fn one_directory_one_node_one_process() {
     open(&dir).unwrap();
 }
 
+/// A node that stops does not wait for its snapshot. Until that is written, nobody else may write here.
+#[test]
+fn a_directory_is_in_use_until_its_snapshot_is_written() {
+    let dir = fresh("still_folding");
+    let mut storage = create(&dir);
+    storage.save(&append([entry(1, 1, 1), entry(2, 1, 1)])).unwrap();
+    let folder = storage.folder();
+    drop(storage);
+    assert!(matches!(open(&dir), Err(Error::Locked(_))));
+    folder.write(&snapshot(2, 1)).unwrap();
+    assert_eq!(open(&dir).unwrap().1.entries.len(), 2, "it did not count yet");
+}
+
 #[test]
 fn requests_that_would_break_the_log_are_refused() {
     let dir = fresh("misuse");

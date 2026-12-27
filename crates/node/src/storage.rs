@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! MEMBER                 who this directory belongs to; written once, when the node first starts
-//! LOCK                   held while a process has the directory open
+//! LOCK                   held until nobody in the process that has the directory open can write to it any more
 //! <seq>.log              log segments, consecutive; only the newest is ever written to
 //! <index>-<term>.snap    the engine after `index`; the log says which one counts
 //! ```
@@ -29,6 +29,7 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, BufWriter, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const FORMAT: u32 = 2;
 const MEMBER: &str = "MEMBER";
@@ -218,6 +219,8 @@ struct Head {
 /// Writes a snapshot next to the log, which may go on meanwhile: this can be sent to another thread.
 pub struct Folder {
     dir: PathBuf,
+    /// The [`Storage`] may be gone before the snapshot is written, and nobody else may write here until then.
+    _lock: Arc<Lock>,
     /// What the snapshot will make superfluous, see [`Storage::log_bytes`].
     log_bytes: u64,
 }
@@ -231,7 +234,7 @@ pub struct Folded {
 
 impl Folder {
     pub fn write(self, snap: &Snapshot) -> Result<Folded> {
-        // Not the name for one that comes from the leader, which may happen at the same time.
+        // Not the name for one that comes from the leader, which may come at the same time. The lock keeps others out.
         let (at, bytes) = write_snapshot(&self.dir, "folding.tmp", snap)?;
         Ok(Folded { at, bytes, log_bytes: self.log_bytes })
     }
@@ -362,7 +365,7 @@ pub struct Storage {
     head: Head,
     torn: u64,
     broken: bool,
-    _lock: Lock,
+    lock: Arc<Lock>,
 }
 
 impl Storage {
@@ -379,7 +382,7 @@ impl Storage {
         }
         let lock = Lock::take(dir)?;
         identify(dir, &opts)?;
-        recover(dir.to_owned(), opts.segment_bytes, lock)
+        recover(dir.to_owned(), opts.segment_bytes, Arc::new(lock))
     }
 
     /// Makes `ready.snapshot`, `ready.entries` and `ready.hard_state` durable. When this returns, the messages of
@@ -403,7 +406,7 @@ impl Storage {
 
     /// The slow half of `compact`, for as soon as there is a snapshot of what the log says now.
     pub fn folder(&self) -> Folder {
-        Folder { dir: self.dir.clone(), log_bytes: self.fresh }
+        Folder { dir: self.dir.clone(), _lock: self.lock.clone(), log_bytes: self.fresh }
     }
 
     /// The other half. Does nothing if a newer snapshot has come from the leader meanwhile.
@@ -571,7 +574,7 @@ fn identify(dir: &Path, opts: &Options) -> Result<()> {
     Ok(())
 }
 
-fn recover(dir: PathBuf, segment_bytes: u64, lock: Lock) -> Result<(Storage, Durable)> {
+fn recover(dir: PathBuf, segment_bytes: u64, lock: Arc<Lock>) -> Result<(Storage, Durable)> {
     let names = list(&dir)?;
     let mut seqs: Vec<u64> = names.iter().filter_map(|n| n.strip_suffix(".log")?.parse().ok()).collect();
     seqs.sort_unstable();
@@ -654,7 +657,7 @@ fn recover(dir: PathBuf, segment_bytes: u64, lock: Lock) -> Result<(Storage, Dur
     let durable = Durable { hard_state: head.hard_state, snapshot, entries };
     let broken = false;
     let mut storage =
-        Storage { dir, segment_bytes, segments, file, len, fresh, snapshot_bytes, head, torn, broken, _lock: lock };
+        Storage { dir, segment_bytes, segments, file, len, fresh, snapshot_bytes, head, torn, broken, lock };
     storage.guarded(Storage::delete_obsolete)?;
     Ok((storage, durable))
 }

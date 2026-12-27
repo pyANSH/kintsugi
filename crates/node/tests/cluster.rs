@@ -2,7 +2,7 @@
 use kintsugi_core::engine::{
     Command, Envelope, Query, QueryReply, Reply, Run, RunStatus, StepKind, StepRecord, StepState,
 };
-use kintsugi_core::raft::{Entry, NodeId, Payload, Ready};
+use kintsugi_core::raft::{Entry, HardState, NodeId, Payload, Ready};
 use kintsugi_node::client::{Client, Error};
 use kintsugi_node::cluster::{self, free_ports, Cluster, Home};
 use kintsugi_node::crc::crc32c;
@@ -14,7 +14,7 @@ use kintsugi_sim::agents::TOKEN_BUDGET;
 use reqwest::{redirect::Policy, StatusCode};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, File};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command as Process, Output, Stdio};
@@ -66,6 +66,26 @@ impl Nodes {
             all.run(id, &["--init", "--snapshot-every=20"]);
         }
         all
+    }
+
+    /// One node that does not run yet and has as many runs in its log, of 1 MB each.
+    fn with_much_state(name: &str, runs: u64) -> Nodes {
+        let home = Home(folder(name));
+        let cluster = Cluster::local(1, free_ports(3).unwrap()).unwrap();
+        home.save(&cluster).unwrap();
+        let token = cluster::token(&home.token()).unwrap();
+        let options = Options { init: true, ..Options::new(cluster.id, 1) };
+        let (mut storage, _) = Storage::open(home.node(1), options).unwrap();
+        let input = "x".repeat(1_000_000);
+        let submit =
+            |n: u64| Command::Submit { key: n.to_string(), agent: "a".into(), input: input.clone(), token_budget: 1 };
+        let entry = |n| {
+            let envelope = Envelope { client: 0, seq: 0, now: 1, cmd: submit(n) };
+            Entry { term: 1, index: n, payload: Payload::Cmd(envelope) }
+        };
+        let hard_state = Some(HardState { term: 1, voted_for: Some(1) });
+        storage.save(&Ready { hard_state, entries: (1..=runs).map(entry).collect(), ..Ready::default() }).unwrap();
+        Nodes { home, cluster, token, running: BTreeMap::new() }
     }
 
     fn run(&mut self, id: NodeId, extra: &[&str]) {
@@ -338,6 +358,36 @@ async fn a_large_log_is_folded_early_and_a_large_state_holds_nobody_up() {
     // Added up, so that a moment without a processor does not count.
     let waited: Duration = waits.iter().filter(|w| **w > digest / 4).sum();
     assert!(waited < digest * 2, "five digests of {digest:?} held up others for {waited:?}");
+}
+
+/// A node that has to stop may be writing a snapshot. As long as it can write, the locks have to say that it is there,
+/// or the next node opens the same folder.
+#[test]
+fn a_node_keeps_its_locks_for_as_long_as_it_can_write() {
+    let mut nodes = Nodes::with_much_state("stopping", 150);
+    let (dir, pid_file) = (nodes.home.node(1), nodes.home.pid("node1"));
+    let files = || -> BTreeMap<_, _> {
+        let files = fs::read_dir(&dir).unwrap().map(|f| f.unwrap());
+        files.filter_map(|f| Some((f.file_name(), f.metadata().ok()?.len()))).collect()
+    };
+    nodes.run(1, &["--snapshot-every=1", "--pid-file", pid_file.to_str().unwrap()]);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !dir.join("folding.tmp").exists() {
+        assert!(Instant::now() < deadline, "it makes no snapshot");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let node = nodes.running.get_mut(&1).unwrap();
+    cluster::signal(node.id(), nix::sys::signal::Signal::SIGTERM).unwrap();
+    // What another process would find that waits for one of them.
+    let found = [pid_file, dir.join("LOCK")].map(|path| {
+        let lock = File::options().append(true).open(path).unwrap();
+        lock.lock().unwrap();
+        (lock, files())
+    });
+    assert!(node.wait().unwrap().success());
+    for (_, files_then) in found {
+        assert_eq!(files_then, files(), "it wrote after it had let go of a lock");
+    }
 }
 
 /// The answer to a poll got lost, and the worker asks again while the leader still has it waiting for work.

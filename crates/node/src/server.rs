@@ -36,7 +36,9 @@ use kintsugi_sim::view::NodeView;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::net::TcpListener;
@@ -170,13 +172,21 @@ struct Core {
 }
 
 impl Core {
-    async fn run(mut self, mut mail: mpsc::Receiver<(NodeId, Msg)>, mut inputs: mpsc::Receiver<Input>) -> Result<()> {
+    /// Until the disk fails, or `stop` resolves. Then it returns the storage, which keeps the folder locked.
+    async fn run(
+        mut self,
+        mut mail: mpsc::Receiver<(NodeId, Msg)>,
+        mut inputs: mpsc::Receiver<Input>,
+        stop: impl Future<Output = ()>,
+    ) -> Result<Storage> {
+        let mut stop = pin!(stop);
         let mut clock = interval(TICK);
         // After a pause we want one tick, not all that were missed: that would only start an election.
         clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 biased;
+                () = &mut stop => return Ok(self.storage),
                 _ = clock.tick() => {
                     self.raft.tick();
                     self.fire_timers();
@@ -537,15 +547,12 @@ pub async fn main(opts: Options) -> Result<()> {
     tokio::spawn(peer::listen(peers, cluster.id, id, mail, refused.clone()));
     let router = router(cluster, id, token, inputs, refused);
 
-    let ended = tokio::select! {
-        ended = tokio::spawn(core.run(mailbox, requests)) => ended?,
+    let _storage = tokio::select! {
+        ended = tokio::spawn(core.run(mailbox, requests, asked_to_stop())) => ended??,
         never = serve(http, router) => match never {},
-        () = asked_to_stop() => Ok(()),
     };
-    if ended.is_ok() {
-        vitals.write(false)?;
-    }
-    ended
+    // While the folder is still ours.
+    vitals.write(false)
 }
 
 /// Resolves on SIGTERM and on Ctrl-C.
