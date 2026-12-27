@@ -1,0 +1,4 @@
+{"seed": 13, "nodes": 5, "workers": 0, "load": 0, "auto_approve": true, "timing": "fast", "mutants": ["ForgetVote"], "ops": [
+  {"at": 190000, "op": "crash_node", "node": 3, "torn": false},
+  {"at": 190000, "op": "restart_node", "node": 3}
+]}

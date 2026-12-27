@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # One fixed version, so that a new release of clippy does not break a build that was fine the day before.
+  RUSTUP_TOOLCHAIN: "1.100.1"
+  CARGO_TERM_COLOR: always
+  # Nothing is built twice here, and the cache stays small.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  clippy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: clippy-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: tests-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+      # The protocol, the engine, the simulator and the lab: no real time, no sockets, no processes.
+      - run: cargo test --workspace --exclude kintsugi-node --locked
+      # The real binary: many processes, sockets, fsync and time limits. Two tests at a time, because a runner has four
+      # cores and one test can start more than ten processes. With the planted bugs, so that `kin hunt --mutant` is
+      # tested too.
+      - run: cargo test -p kintsugi-node --features mutants --locked -- --test-threads 2
+
+  page:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: page-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo build -p kintsugi-wasm --profile wasm --target wasm32-unknown-unknown --locked
+      - run: node web/build.mjs
+      # They use the wasm file, so they come after the build. Without it some of them would be skipped.
+      - run: node --test web/test/*.test.mjs
+      # The lab gives the same bytes in wasm and in a native build.
+      - run: cargo test -p kintsugi-wasm --test wasm --locked -- --ignored
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kintsugi-page
+          path: web/dist/kintsugi.html
+          if-no-files-found: error

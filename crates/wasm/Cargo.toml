@@ -1,0 +1,22 @@
+[package]
+name = "kintsugi-wasm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The simulator of Kintsugi as a WebAssembly module for the lab page."
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# `cdylib` is the lab in the page. `rlib` lets the tests drive the same code natively.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+kintsugi-core = { workspace = true, features = ["mutants"] }
+kintsugi-sim.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

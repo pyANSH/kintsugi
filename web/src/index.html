@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Kintsugi</title>
+<meta name="description" content="Kintsugi is a small world of five porcelain bowls that together keep one record, like servers in a cluster. Break a bowl with a tap and mend it with gold, tear the network with a finger, plant a bug and watch a checker catch it, and drag time back to begin a second history. A playable explanation of fault tolerance, consensus and durable AI agents.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#b9bdb0" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#23221c" media="(prefers-color-scheme: dark)">
+<!-- Fonts inside: Hanken Grotesk and Zen Old Mincho, both under the SIL Open Font License 1.1 -->
+<style>
+/*STYLE*/
+</style>
+</head>
+<body>
+<main class="plate" id="plate">
+  <canvas id="table" aria-hidden="true"></canvas>
+  <svg class="trace" id="trace" aria-hidden="true"><path/></svg>
+  <header class="name" id="name"><h1>Kintsugi</h1><a href="#key" id="howto" draggable="false">How to read this</a></header>
+  <p class="truth" id="truth" role="status"></p>
+  <div class="ring" id="ring" hidden></div>
+</main>
+<div class="leaf" id="leaf">
+  <div class="say" id="say"><button class="aside" id="aside" hidden></button><div aria-live="polite" id="words"></div><div class="reply" id="reply"></div></div>
+  <div class="acts" id="acts">
+    <button id="doCut"></button><button id="doFreeze"></button><button id="doSend"></button><button id="doBug"></button>
+  </div>
+  <section id="panel" hidden></section>
+  <section id="work"><h2>Agents at work</h2><p class="sub" id="nobody" hidden>Nobody has sent one yet.</p><div id="runs"></div></section>
+  <section><h2>Workers</h2><p class="sub">They do the steps. A frozen one wakes up later and believes nothing has changed.</p><div class="rows" id="workers"></div></section>
+  <section><h2>The world outside</h2><div class="rows" id="world"></div></section>
+  <section id="key"><h2>How to read this</h2><div class="key" id="legend"></div></section>
+  <section><h2>What happened</h2><ol class="log" id="log"></ol></section>
+</div>
+<footer class="dock" id="dock">
+  <div class="time"><canvas id="line" tabindex="0" role="slider" aria-label="Time" aria-valuemin="0" aria-describedby="lineHelp"></canvas><output class="bubble" id="bubble" hidden></output></div>
+  <p class="hidden" id="lineHelp">Left and right move in time. Up and down jump between breaks and repairs.</p>
+  <div class="bar">
+    <button class="icon" id="play"></button><button class="pace" id="pace" aria-label="Speed"></button>
+    <div class="when" id="when"></div>
+    <button class="text" id="now" hidden>Now</button><button class="icon" id="sound" aria-pressed="false"></button><button class="text" id="share">Share</button>
+  </div>
+</footer>
+<noscript><p style="padding:20px">This page needs JavaScript.</p></noscript>
+<!--WASM-->
+<script type="module">
+/*SCRIPT*/
+</script>
+</body>
+</html>

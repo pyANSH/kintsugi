@@ -1,0 +1,40 @@
+[package]
+name = "kintsugi-node"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Kintsugi as a real cluster: the binary kin, with an MCP server and hooks for Claude Code."
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "kintsugi_node"
+
+[[bin]]
+name = "kin"
+path = "src/main.rs"
+
+[features]
+# The planted bugs, for `kin hunt --mutant` and for replays of what it finds.
+mutants = ["kintsugi-sim/mutants"]
+
+[dependencies]
+kintsugi-core.workspace = true
+# For the agents, the scripted model and `View`, without the mutants.
+kintsugi-sim.workspace = true
+axum = "0.8"
+clap = { version = "4", features = ["derive"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+hyper = { version = "1", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1", default-features = false, features = ["service", "tokio"] }
+nix = { version = "0.31", default-features = false, features = ["fs", "process", "resource", "signal"] }
+postcard.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+serde.workspace = true
+socket2 = { version = "0.6", features = ["all"] }
+serde_json.workspace = true
+tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+
+[lints]
+workspace = true

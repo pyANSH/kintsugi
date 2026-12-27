@@ -1,0 +1,3 @@
+{"seed": 8, "nodes": 1, "workers": 2, "load": 1, "auto_approve": true, "timing": "fast", "mutants": ["NoFencing"], "ops": [
+  {"at": 400000, "op": "pause_worker", "worker": 1, "us": 1000000}
+]}

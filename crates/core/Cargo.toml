@@ -1,0 +1,23 @@
+[package]
+name = "kintsugi-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Raft, the agent engine and the agent trait of Kintsugi, without IO."
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# Deliberately broken variants, used by the simulator to prove its checkers work.
+# The node does not ask for it. A build of the whole workspace turns it on for every crate, and even then nothing
+# in the node can switch a variant on.
+mutants = []
+
+[dependencies]
+# `rc`: runs are shared between copies of the engine, and written as if they were not.
+serde = { workspace = true, features = ["rc"] }
+postcard.workspace = true
+
+[lints]
+workspace = true

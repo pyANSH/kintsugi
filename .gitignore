@@ -1,0 +1,6 @@
+target/
+node_modules/
+dist/
+/found.json
+*.log
+/data/

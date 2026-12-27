@@ -1,0 +1,692 @@
+//! One node of the cluster.
+//!
+//! A single task owns Raft, the engine and the disk, and nothing else touches them: everybody else sends it an
+//! `Input` and waits for the answer. Whatever piles up while it writes shares the next fsync.
+//!
+//! | route | does |
+//! |---|---|
+//! | `POST /v1/call` | a [`Call`]: puts a command in the log and answers with the engine's `Reply` |
+//! | `POST /v1/query` | a `Query`, linearizable, answered with a `QueryReply` |
+//! | `GET /v1/status` | this node's own [`Status`], whether or not it leads. With `?digest=true` also a digest of its state, which takes time |
+//! | `GET /v1/live` | the whole cluster as a stream of `View`s |
+//! | `POST /v1/refuse` | a list of nodes: this one throws away all frames from and to them, until the next list |
+//!
+//! All of them want `authorization: Bearer <token>`. The first two answer 307 to the leader if that is another
+//! node, and 503 if there is none or its answer is unknown. Sending the same `client` and `seq` again is always
+//! safe.
+use crate::cluster::Cluster;
+use crate::http::{error, members_only, serve};
+use crate::local::random;
+use crate::peer::{self, Peers, Refused};
+use crate::storage::{self, Folded, Storage};
+use crate::{live, Result};
+use axum::extract::{Query as Params, State};
+use axum::http::header::{LOCATION, RETRY_AFTER};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use futures_util::FutureExt;
+use kintsugi_core::engine::{
+    ClientId, Command, Engine, Envelope, HostClock, Millis, Query, QueryReply, Reply, Stats, WorkerId,
+};
+use kintsugi_core::mutants::Mutants;
+use kintsugi_core::raft::{Config, Entry, Index, Msg, NodeId, NotLeader, Payload, Raft, Role, Snapshot, Term};
+use kintsugi_sim::view::NodeView;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::net::TcpListener;
+use tokio::sync::{mpsc, oneshot, Semaphore};
+use tokio::task::{block_in_place, spawn_blocking, JoinHandle};
+use tokio::time::{interval, timeout, MissedTickBehavior};
+
+const TICK: Duration = Duration::from_millis(50);
+/// 0.5 to 1 s without a leader before somebody campaigns.
+const ELECTION_TICKS: u32 = 10;
+const HEARTBEAT_TICKS: u32 = 2;
+/// Entries per append, and inputs per fsync.
+const BATCH: usize = 256;
+/// Requests that wait for the core. More than that and callers wait in line.
+const INPUTS: usize = 1024;
+/// How long a caller waits for a decision before it hears that nobody knows.
+const PATIENCE: Duration = Duration::from_secs(10);
+const MAX_WAIT: Duration = Duration::from_secs(30);
+/// Bytes that the log may grow by between two snapshots, whatever number of entries that is: all of them are in memory
+/// as well. If the state is more than twice this large, the log may have half its size, or a node would do little else than
+/// write its state.
+const LOG_BYTES: u64 = 64 << 20;
+const FORGET_WORKER: Duration = Duration::from_secs(600);
+
+pub struct Options {
+    pub cluster: Cluster,
+    pub id: NodeId,
+    pub dir: PathBuf,
+    pub token: String,
+    /// See [`storage::Options::init`].
+    pub init: bool,
+    /// Without it the node only takes a peer address that no other machine can reach.
+    pub trusted_network: bool,
+    /// Entries applied between two snapshots, unless they are so large that there is one earlier.
+    pub snapshot_every: u64,
+}
+
+/// Body of `POST /v1/call`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Call {
+    /// Any number but 0, the same for as long as the client lives.
+    pub client: ClientId,
+    /// See [`Envelope::seq`].
+    pub seq: u64,
+    pub cmd: Command,
+    /// For `Poll`: how long to wait for work if there is none.
+    #[serde(default)]
+    pub wait_ms: Millis,
+}
+
+/// Answer to `GET /v1/status`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Status {
+    /// Its `digest` is empty unless it was asked for.
+    pub node: NodeView,
+    pub leader: Option<NodeId>,
+    pub stats: Stats,
+    /// Leader only: workers that asked for work, and how many milliseconds ago they last did. 0: waits for some.
+    pub workers: Vec<(WorkerId, Millis)>,
+    /// Tokens of journalled steps in runs that were taken over from a lost worker, since this node started.
+    pub tokens_saved: u64,
+    /// Nodes whose frames this one throws away, see `POST /v1/refuse`.
+    #[serde(default)]
+    pub refuses: Vec<NodeId>,
+}
+
+type Answer<T> = Result<T, NotLeader>;
+
+enum Input {
+    Call(Call, oneshot::Sender<Answer<Reply>>),
+    Query(Query, oneshot::Sender<Answer<QueryReply>>),
+    Status(oneshot::Sender<Status>),
+    /// With a copy of the state, for the caller to make a digest of. Here everybody else would have to wait for that.
+    Fingerprint(oneshot::Sender<(Status, Engine)>),
+}
+
+impl Input {
+    /// Whoever asked has left, so it was not told anything, and asks again if it still wants to know.
+    fn is_abandoned(&self) -> bool {
+        match self {
+            Input::Call(_, reply) => reply.is_closed(),
+            Input::Query(_, reply) => reply.is_closed(),
+            Input::Status(reply) => reply.is_closed(),
+            Input::Fingerprint(reply) => reply.is_closed(),
+        }
+    }
+}
+
+/// A proposal in the log whose fate is open.
+struct Pending {
+    term: Term,
+    /// What a `Poll` asks for.
+    agents: Option<Vec<String>>,
+    reply: oneshot::Sender<Answer<Reply>>,
+}
+
+/// A worker that waits until there is something to do.
+struct Idle {
+    call: Call,
+    until: Instant,
+    reply: oneshot::Sender<Answer<Reply>>,
+}
+
+struct Core {
+    id: NodeId,
+    raft: Raft,
+    engine: Engine,
+    clock: HostClock,
+    started: Instant,
+    storage: Storage,
+    peers: Peers,
+    snapshot_every: u64,
+    /// A snapshot on its way to the disk, and how many entries may stay behind it. Writing a large one takes longer than
+    /// an election, so the others must not have to wait for it.
+    folding: Option<JoinHandle<storage::Result<(Folded, Snapshot, u64)>>>,
+    /// Everything up to here is fsynced.
+    durable: Index,
+    pending: BTreeMap<Index, Pending>,
+    idle: Vec<Idle>,
+    /// Reads by the number under which Raft knows them.
+    reads: HashMap<u64, (Query, oneshot::Sender<Answer<QueryReply>>)>,
+    last_read: u64,
+    /// Confirmed reads that wait for the engine to get to this index.
+    confirmed: Vec<(u64, Index)>,
+    /// Our own `Tick` in the log. One at a time is enough.
+    tick: Option<Index>,
+    workers: BTreeMap<WorkerId, Instant>,
+    takeovers: u64,
+    tokens_saved: u64,
+    crashes: u32,
+}
+
+impl Core {
+    async fn run(mut self, mut mail: mpsc::Receiver<(NodeId, Msg)>, mut inputs: mpsc::Receiver<Input>) -> Result<()> {
+        let mut clock = interval(TICK);
+        // After a pause we want one tick, not all that were missed: that would only start an election.
+        clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                biased;
+                _ = clock.tick() => {
+                    self.raft.tick();
+                    self.fire_timers();
+                }
+                Some((from, msg)) = mail.recv() => self.raft.step(from, msg),
+                Some(input) = inputs.recv() => self.accept(input),
+            }
+            for _ in 0..BATCH {
+                let Ok((from, msg)) = mail.try_recv() else { break };
+                self.raft.step(from, msg);
+            }
+            for _ in 0..BATCH {
+                let Ok(input) = inputs.try_recv() else { break };
+                self.accept(input);
+            }
+            self.settle()?;
+        }
+    }
+
+    fn accept(&mut self, input: Input) {
+        if input.is_abandoned() {
+            return;
+        }
+        match input {
+            Input::Call(call, reply) => {
+                if let Command::Poll { worker, .. } = call.cmd {
+                    // One that has a lease restarted and forgot its run. Its poll goes into the log at once, to
+                    // free the run.
+                    self.workers.retain(|_, polled| polled.elapsed() < FORGET_WORKER);
+                    self.workers.insert(worker, Instant::now());
+                    if self.raft.role() == Role::Leader && self.engine.leased_by(worker).is_none() {
+                        let until = Instant::now() + Duration::from_millis(call.wait_ms).min(MAX_WAIT);
+                        self.idle.push(Idle { call, until, reply });
+                        return;
+                    }
+                }
+                self.propose(call, reply);
+            }
+            Input::Query(query, reply) => {
+                self.last_read += 1;
+                match self.raft.read_index(self.last_read) {
+                    Ok(()) => drop(self.reads.insert(self.last_read, (query, reply))),
+                    Err(e) => drop(reply.send(Err(e))),
+                }
+            }
+            Input::Status(reply) => drop(reply.send(self.status())),
+            Input::Fingerprint(reply) => drop(reply.send((self.status(), self.engine.clone()))),
+        }
+    }
+
+    fn propose(&mut self, call: Call, reply: oneshot::Sender<Answer<Reply>>) {
+        let agents = wanted(&call.cmd).map(<[String]>::to_vec);
+        let env = Envelope { client: call.client, seq: call.seq, now: self.now(), cmd: call.cmd };
+        match self.raft.propose(env) {
+            Ok((term, index)) => drop(self.pending.insert(index, Pending { term, agents, reply })),
+            Err(e) => drop(reply.send(Err(e))),
+        }
+    }
+
+    fn now(&mut self) -> Millis {
+        self.clock.now(wall(), self.started.elapsed().as_millis() as Millis, self.engine.clock())
+    }
+
+    /// Leases and sleeps end in the log like everything else, so the leader has to say what time it is.
+    fn fire_timers(&mut self) {
+        let now = self.now();
+        let due = self.engine.next_deadline().is_some_and(|at| at <= now);
+        if due && self.tick.is_none() {
+            let tick = Envelope { client: 0, seq: 0, now, cmd: Command::Tick };
+            self.tick = self.raft.propose(tick).ok().map(|(_, index)| index);
+        }
+    }
+
+    /// Does all that Raft wants done, in the order it wants it, and then answers whoever can be answered.
+    fn settle(&mut self) -> Result<()> {
+        loop {
+            while self.raft.has_ready() {
+                let ready = self.raft.ready();
+                if ready.needs_sync() {
+                    block_in_place(|| self.storage.save(&ready))?;
+                }
+                let snapshot_end = ready.snapshot.as_ref().map(|s| s.last_index);
+                self.durable = ready.entries.last().map(|e| e.index).or(snapshot_end).unwrap_or(self.durable);
+                for (to, msg) in ready.messages {
+                    self.peers.send(to, msg);
+                }
+                if let Some(snapshot) = ready.snapshot {
+                    self.engine = snapshot.engine;
+                    self.takeovers = stats(&self.engine).takeovers;
+                }
+                for entry in &ready.committed {
+                    self.apply(entry);
+                }
+                self.now();
+                self.confirmed.extend(ready.reads);
+                for ctx in ready.dropped_reads {
+                    if let Some((_, reply)) = self.reads.remove(&ctx) {
+                        let _ = reply.send(Err(NotLeader { leader: self.raft.leader() }));
+                    }
+                }
+                self.raft.advance();
+            }
+            self.answer_reads();
+            self.compact()?;
+            if self.raft.role() != Role::Leader {
+                self.disown();
+            }
+            // May put new commands in the log.
+            self.hand_out_work();
+            if !self.raft.has_ready() {
+                return Ok(());
+            }
+        }
+    }
+
+    fn apply(&mut self, entry: &Entry) {
+        self.tick = self.tick.filter(|index| *index > entry.index);
+        let pending = self.pending.remove(&entry.index);
+        let Payload::Cmd(env) = &entry.payload else { return };
+        let reply = self.engine.apply(env);
+        if let Reply::Assigned(Some(run)) = &reply {
+            let takeovers = stats(&self.engine).takeovers;
+            if takeovers > self.takeovers {
+                self.takeovers = takeovers;
+                self.tokens_saved += run.journal.iter().map(|step| step.tokens).sum::<u64>();
+            }
+        }
+        if let Some(Pending { term, reply: caller, .. }) = pending {
+            // Same index, other term: another leader's entry took the place of ours, which never happened.
+            let ours = term == entry.term;
+            let _ = caller.send(if ours { Ok(reply) } else { Err(NotLeader { leader: self.raft.leader() }) });
+        }
+    }
+
+    fn answer_reads(&mut self) {
+        let applied = self.raft.applied();
+        for (ctx, _) in self.confirmed.extract_if(.., |(_, index)| *index <= applied) {
+            if let Some((query, reply)) = self.reads.remove(&ctx) {
+                let _ = reply.send(Ok(self.engine.query(&query)));
+            }
+        }
+    }
+
+    /// We do not lead any more, so what we proposed may or may not be decided one day. The callers ask the new
+    /// leader, and the session table tells the two cases apart.
+    fn disown(&mut self) {
+        let elsewhere = NotLeader { leader: self.raft.leader() };
+        let pending = std::mem::take(&mut self.pending).into_values().map(|p| p.reply);
+        for reply in pending.chain(self.idle.drain(..).map(|i| i.reply)) {
+            let _ = reply.send(Err(elsewhere));
+        }
+        self.tick = None;
+        self.workers.clear();
+    }
+
+    /// Gives waiting workers a turn, one for each run that is ready and that they can run. The rest keep waiting,
+    /// and cost no log entries while they do.
+    fn hand_out_work(&mut self) {
+        self.idle.retain(|i| !i.reply.is_closed());
+        if self.idle.is_empty() {
+            return;
+        }
+        let mut ready: BTreeMap<&str, usize> = self.engine.ready().collect();
+        let mut take = |agents: &[String]| {
+            let can_run = |agent: &str| agents.is_empty() || agents.iter().any(|a| a == agent);
+            ready.iter_mut().find(|(agent, left)| **left > 0 && can_run(agent)).map(|(_, left)| *left -= 1).is_some()
+        };
+        // The polls in the log come first.
+        for agents in self.pending.values().filter_map(|p| p.agents.as_ref()) {
+            take(agents);
+        }
+        let turns = self.idle.extract_if(.., |i| {
+            // Another copy of the same request was quicker, perhaps under another leader. It has an answer.
+            let decided = self.engine.session_reply(i.call.client, i.call.seq).is_some();
+            decided || wanted(&i.call.cmd).is_some_and(&mut take)
+        });
+        for Idle { call, reply, .. } in turns.collect::<Vec<_>>() {
+            self.propose(call, reply);
+        }
+        let now = Instant::now();
+        for i in self.idle.extract_if(.., |i| i.until <= now) {
+            let _ = i.reply.send(Ok(Reply::Assigned(None)));
+        }
+    }
+
+    fn compact(&mut self) -> Result<()> {
+        if let Some(folding) = &mut self.folding {
+            let Some(done) = folding.now_or_never() else { return Ok(()) };
+            self.folding = None;
+            let (folded, snapshot, tail) = done??;
+            block_in_place(|| self.storage.fold(folded))?;
+            self.raft.compact_within(snapshot, tail);
+        }
+        let last_index = self.raft.applied();
+        let entries = (last_index + 1).saturating_sub(self.raft.first_index());
+        let (bytes, room) = (self.storage.log_bytes(), (self.storage.snapshot_bytes() / 2).max(LOG_BYTES));
+        if entries == 0 || (entries < self.snapshot_every && bytes < room) {
+            return Ok(());
+        }
+        let Some(last_term) = self.raft.term_at(last_index) else { return Ok(()) };
+        let snapshot = Snapshot { last_index, last_term, engine: self.engine.for_snapshot() };
+        // What stays in memory for slow followers has to fit into the same room.
+        let tail = entries.saturating_mul(room) / bytes.max(1);
+        let folder = self.storage.folder();
+        self.folding = Some(spawn_blocking(move || Ok((folder.write(&snapshot)?, snapshot, tail))));
+        Ok(())
+    }
+
+    fn status(&self) -> Status {
+        let raft = &self.raft;
+        let role = match raft.role() {
+            Role::Follower => "follower",
+            Role::PreCandidate => "pre_candidate",
+            Role::Candidate => "candidate",
+            Role::Leader => "leader",
+        };
+        let node = NodeView {
+            id: self.id,
+            up: true,
+            role: role.into(),
+            term: raft.term(),
+            voted_for: raft.hard_state().voted_for,
+            first_index: raft.first_index(),
+            last_index: raft.last_index(),
+            durable_index: self.durable,
+            commit: raft.commit(),
+            applied: raft.applied(),
+            tail_terms: raft.entries().iter().rev().take(24).rev().map(|e| e.term).collect(),
+            crashes: self.crashes,
+            // Between two inputs nothing is being written, and nobody knows how wrong our clock is.
+            fsyncing: false,
+            clock_skew_ms: 0,
+            digest: String::new(),
+        };
+        let waits = |id| self.idle.iter().any(|i| matches!(i.call.cmd, Command::Poll { worker, .. } if worker == id));
+        let silent = |id, polled: &Instant| if waits(id) { 0 } else { polled.elapsed().as_millis() as Millis };
+        let workers = self.workers.iter().map(|(id, polled)| (*id, silent(*id, polled))).collect();
+        Status {
+            node,
+            leader: raft.leader(),
+            stats: stats(&self.engine),
+            workers,
+            tokens_saved: self.tokens_saved,
+            refuses: self.peers.refused(),
+        }
+    }
+}
+
+/// The agents a `Poll` asks for.
+fn wanted(cmd: &Command) -> Option<&[String]> {
+    match cmd {
+        Command::Poll { agents, .. } => Some(agents),
+        _ => None,
+    }
+}
+
+fn stats(engine: &Engine) -> Stats {
+    match engine.query(&Query::Stats) {
+        QueryReply::Stats(stats) => stats,
+        _ => unreachable!("asked for stats"),
+    }
+}
+
+fn wall() -> Millis {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as Millis)
+}
+
+/// Counts how often this node went down without saying goodbye.
+struct Vitals {
+    path: PathBuf,
+    crashes: u32,
+}
+
+impl Vitals {
+    fn start(dir: &Path) -> Result<Vitals> {
+        let path = dir.join("VITALS");
+        let (crashes, alive) = vitals(dir).unwrap_or_default();
+        let vitals = Vitals { path, crashes: crashes + u32::from(alive) };
+        vitals.write(true)?;
+        Ok(vitals)
+    }
+
+    /// Only a statistic, so no fsync. But never half of it: somebody may read it, or kill us, at any moment.
+    fn write(&self, alive: bool) -> Result<()> {
+        let draft = self.path.with_extension("tmp");
+        fs::write(&draft, serde_json::to_vec(&(self.crashes, alive))?)?;
+        Ok(fs::rename(draft, &self.path)?)
+    }
+}
+
+/// How often the node with this folder crashed before its last start, and whether it has run since then without
+/// saying goodbye. `None`: it never ran.
+pub fn vitals(dir: &Path) -> Option<(u32, bool)> {
+    serde_json::from_slice(&fs::read(dir.join("VITALS")).ok()?).ok()
+}
+
+/// Runs until the disk fails or the process is asked to stop.
+pub async fn main(opts: Options) -> Result<()> {
+    let Options { cluster, id, dir, token, init, trusted_network, snapshot_every } = opts;
+    let member = cluster.member(id)?.clone();
+    let (storage, durable) = Storage::open(&dir, storage::Options { init, ..storage::Options::new(cluster.id, id) })?;
+    let http = TcpListener::bind(&member.http).await.map_err(|e| format!("{}: {e}", member.http))?;
+    let peers = TcpListener::bind(&member.peer).await.map_err(|e| format!("{}: {e}", member.peer))?;
+    if !trusted_network && !peers.local_addr()?.ip().is_loopback() {
+        return Err(format!(
+            "other machines can reach {}, where anybody who knows the id of the cluster can write into the log. If \
+             nobody else is on that network, say so with --trusted-network",
+            member.peer
+        )
+        .into());
+    }
+    let vitals = Vitals::start(&dir)?;
+
+    let config = Config {
+        id,
+        voters: cluster.nodes.iter().map(|m| m.id).collect(),
+        election_ticks: ELECTION_TICKS,
+        heartbeat_ticks: HEARTBEAT_TICKS,
+        max_batch: BATCH,
+        seed: random()?,
+        mutants: Mutants::NONE,
+    };
+    let engine = durable.snapshot.as_ref().map(|s| s.engine.clone()).unwrap_or_default();
+    let raft = Raft::new(config, durable);
+    println!(
+        "node {id}: log {}..={}, {} torn bytes cut, http {}, peers {}",
+        raft.first_index(),
+        raft.last_index(),
+        storage.torn_bytes(),
+        member.http,
+        member.peer
+    );
+    let refused = Refused::default();
+    let core = Core {
+        id,
+        durable: raft.last_index(),
+        raft,
+        storage,
+        peers: Peers::connect(&cluster, id, refused.clone()),
+        snapshot_every: snapshot_every.max(1),
+        folding: None,
+        pending: BTreeMap::new(),
+        idle: Vec::new(),
+        reads: HashMap::new(),
+        last_read: 0,
+        confirmed: Vec::new(),
+        tick: None,
+        workers: BTreeMap::new(),
+        takeovers: stats(&engine).takeovers,
+        engine,
+        clock: HostClock::default(),
+        started: Instant::now(),
+        tokens_saved: 0,
+        crashes: vitals.crashes,
+    };
+    let (mail, mailbox) = mpsc::channel(INPUTS);
+    let (inputs, requests) = mpsc::channel(INPUTS);
+    tokio::spawn(peer::listen(peers, cluster.id, id, mail, refused.clone()));
+    let router = router(cluster, id, token, inputs, refused);
+
+    let ended = tokio::select! {
+        ended = tokio::spawn(core.run(mailbox, requests)) => ended?,
+        never = serve(http, router) => match never {},
+        () = asked_to_stop() => Ok(()),
+    };
+    if ended.is_ok() {
+        vitals.write(false)?;
+    }
+    ended
+}
+
+/// Resolves on SIGTERM and on Ctrl-C.
+pub async fn asked_to_stop() {
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut term = signal(SignalKind::terminate()).expect("signals can be handled");
+    let mut int = signal(SignalKind::interrupt()).expect("signals can be handled");
+    tokio::select! {
+        _ = term.recv() => {}
+        _ = int.recv() => {}
+    }
+}
+
+struct Front {
+    cluster: Cluster,
+    id: NodeId,
+    core: mpsc::Sender<Input>,
+    refused: Refused,
+    /// One digest at a time: each needs a copy of the state and a processor.
+    digests: Arc<Semaphore>,
+}
+
+type Shared = State<Arc<Front>>;
+
+fn router(cluster: Cluster, id: NodeId, token: String, core: mpsc::Sender<Input>, refused: Refused) -> Router {
+    let live = live::router(&cluster, &token, None, Arc::default(), None);
+    let front = Arc::new(Front { cluster, id, core, refused, digests: Arc::new(Semaphore::new(1)) });
+    let router = Router::new()
+        .route("/v1/call", post(call))
+        .route("/v1/query", post(query))
+        .route("/v1/status", get(status))
+        .route("/v1/refuse", post(refuse))
+        .with_state(front)
+        .merge(live);
+    members_only(router, &token)
+}
+
+async fn call(State(front): Shared, Json(call): Json<Call>) -> Response {
+    if call.client == 0 || call.seq == 0 {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "client and seq start at 1");
+    }
+    let wait = Duration::from_millis(call.wait_ms).min(MAX_WAIT);
+    front.ask("/v1/call", wait + PATIENCE, |reply| Input::Call(call, reply)).await
+}
+
+async fn query(State(front): Shared, Json(query): Json<Query>) -> Response {
+    front.ask("/v1/query", PATIENCE, |reply| Input::Query(query, reply)).await
+}
+
+#[derive(Deserialize)]
+struct Wish {
+    #[serde(default)]
+    digest: bool,
+}
+
+async fn status(State(front): Shared, Params(Wish { digest }): Params<Wish>) -> Response {
+    let answer = async {
+        if digest {
+            return front.fingerprint().await;
+        }
+        let (tx, rx) = oneshot::channel();
+        front.core.send(Input::Status(tx)).await.ok()?;
+        rx.await.ok()
+    };
+    match timeout(PATIENCE, answer).await {
+        Ok(Some(status)) => Json(status).into_response(),
+        _ => error(StatusCode::SERVICE_UNAVAILABLE, "the node is stuck"),
+    }
+}
+
+async fn refuse(State(front): Shared, Json(nodes): Json<Vec<NodeId>>) -> Response {
+    if nodes.iter().any(|id| *id == front.id || front.cluster.member(*id).is_err()) {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "only other nodes of this cluster can be refused");
+    }
+    front.refused.set(nodes);
+    Json(front.refused.list()).into_response()
+}
+
+impl Front {
+    async fn fingerprint(&self) -> Option<Status> {
+        let turn = self.digests.clone().acquire_owned().await.ok()?;
+        let (tx, rx) = oneshot::channel();
+        self.core.send(Input::Fingerprint(tx)).await.ok()?;
+        let (mut status, engine) = rx.await.ok()?;
+        let hashed = spawn_blocking(move || {
+            let _turn = turn; // also if the caller leaves meanwhile
+            status.node.digest = format!("{:016x}", engine.digest());
+            status
+        });
+        hashed.await.ok()
+    }
+
+    async fn ask<T: Serialize>(
+        &self,
+        path: &str,
+        patience: Duration,
+        input: impl FnOnce(oneshot::Sender<Answer<T>>) -> Input,
+    ) -> Response {
+        let (tx, rx) = oneshot::channel();
+        let answer = timeout(patience, async { self.core.send(input(tx)).await.ok().and(rx.await.ok()) }).await;
+        let leader = match answer {
+            Ok(Some(Ok(value))) => return Json(value).into_response(),
+            Ok(Some(Err(NotLeader { leader }))) => leader.filter(|l| *l != self.id),
+            _ => None,
+        };
+        match leader.and_then(|id| self.cluster.member(id).ok()) {
+            Some(m) => {
+                let mut to = error(StatusCode::TEMPORARY_REDIRECT, "another node leads");
+                if let Ok(url) = format!("http://{}{path}", m.http).parse() {
+                    to.headers_mut().insert(LOCATION, url);
+                }
+                to
+            }
+            None => {
+                let mut later = error(StatusCode::SERVICE_UNAVAILABLE, "no leader, or no answer in time; ask again");
+                later.headers_mut().insert(RETRY_AFTER, 1.into());
+                later
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::thread;
+
+    /// Whoever is killed while it writes this, or reads it meanwhile, must not lose the count.
+    #[test]
+    fn vitals_are_never_half_written() {
+        let dir = std::env::temp_dir().join(format!("kin-vitals-{:016x}", random().unwrap()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("VITALS"), "[6,true]").unwrap();
+        let node = Vitals::start(&dir).unwrap();
+        thread::scope(|s| {
+            let writer = s.spawn(|| (0..5_000).try_for_each(|n| node.write(n % 2 == 0)));
+            while !writer.is_finished() {
+                assert_eq!(vitals(&dir).map(|(crashes, _)| crashes), Some(7));
+            }
+            writer.join().unwrap().unwrap();
+        });
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

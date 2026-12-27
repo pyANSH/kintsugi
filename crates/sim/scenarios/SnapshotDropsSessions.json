@@ -1,0 +1,4 @@
+{"seed": 6, "nodes": 1, "workers": 1, "load": 1, "auto_approve": true, "timing": "fast", "mutants": ["SnapshotDropsSessions"], "ops": [
+  {"at": 2300000, "op": "crash_node", "node": 0, "torn": false},
+  {"at": 2300000, "op": "restart_node", "node": 0}
+]}

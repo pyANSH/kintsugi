@@ -1,0 +1,13 @@
+{"seed": 208, "nodes": 3, "workers": 1, "load": 2, "auto_approve": true, "timing": "fast", "mutants": ["CommitOldTerm"], "ops": [
+  {"at": 204947, "op": "cut_link", "from": 1, "to": 0},
+  {"at": 204947, "op": "cut_link", "from": 1, "to": 2},
+  {"at": 205643, "op": "crash_node", "node": 1, "torn": false},
+  {"at": 353317, "op": "cut_link", "from": 0, "to": 1},
+  {"at": 353317, "op": "cut_link", "from": 0, "to": 2},
+  {"at": 363733, "op": "crash_node", "node": 0, "torn": false},
+  {"at": 363733, "op": "heal"},
+  {"at": 363733, "op": "restart_node", "node": 1},
+  {"at": 821000, "op": "cut_link", "from": 1, "to": 2},
+  {"at": 821000, "op": "cut_link", "from": 1, "to": 0},
+  {"at": 821000, "op": "restart_node", "node": 0}
+]}

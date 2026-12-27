@@ -1,0 +1,3 @@
+{"seed": 26, "nodes": 3, "workers": 0, "load": 1, "auto_approve": true, "timing": "fast", "mutants": ["StaleReads"], "ops": [
+  {"at": 290000, "op": "crash_node", "node": 0, "torn": false}
+]}

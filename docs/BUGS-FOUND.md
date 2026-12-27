@@ -1,0 +1,200 @@
+# Bugs found in our own code
+
+Each entry says what was wrong, how it showed, and what fixed it. In brackets is the test that keeps it away. Most of
+these tests were also run against the code before the fix, and failed there. That older code is not in this repository.
+
+Three things found them: the simulator, attacks on one part at a time, and ordinary tests. The simulator found no bug in
+Raft or the engine. Those had been found before, by the attacks and by the tests in `crates/core/tests`. What the long
+hunts did find were mistakes in the simulator itself and in its checkers. After those were repaired, a hunt of 20
+minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated time, and no rule was broken.
+
+## Raft
+
+- **A healthy cluster could elect for ever.** A leader that hears no majority for an election timeout steps down. With a
+  heartbeat interval longer than half of that timeout, a leader without any fault gave up before the answers came. Terms
+  went up, and nothing was ever decided. `Raft::new` now limits the interval to half the timeout.
+  [`no_choice_of_timers_keeps_a_healthy_cluster_electing`]
+- **A replaced leader could answer a read with old data.** A leader numbers its messages in rounds that start again with
+  each term, and a read waits until a majority has answered a later round. A follower that refused a message from an
+  earlier term answered with its new term and the old round number. If that node led again, the answer confirmed a round
+  that it had not even sent yet. A refusal of an old term now carries round 0, which confirms nothing.
+  [`a_refusal_of_an_old_term_does_not_confirm_a_read_of_the_new_one`]
+- **A slow link never got a snapshot through.** The leader sent another copy after every election timeout, and it
+  dropped the log behind each new snapshot. If the transfer took longer than that, the follower received only outdated
+  copies. The wait now doubles with each copy, and the leader keeps the entries that a follower still needs, up to a
+  limit. [`one_snapshot_is_enough_however_slow_the_link_and_however_often_the_leader_compacts`,
+  `a_snapshot_that_outlasts_its_leader_still_counts`]
+- **The first repair of that had a bug too.** The doubled wait had no limit and was remembered. After some lost
+  snapshots, a cluster that needed this follower stood still for a long time. The wait now ends at eight election
+  timeouts. [`the_wait_after_many_lost_snapshots_is_bounded`,
+  `a_long_pause_does_not_make_the_next_lost_snapshot_expensive`]
+- **A disk that had lost data was never filled again.** The leader refused to go back behind what the follower had once
+  confirmed, so the two disagreed for ever. The leader now forgets the old confirmation and starts over.
+  [`a_disk_that_lost_what_it_promised_is_filled_again`]
+- **One surplus entry cost a whole term of traffic.** Where two logs differed, the leader went back to the start of the
+  term: 1,002 entries were sent for the 2 that were missing. It now tries the last entry of the shared term first.
+  [`one_surplus_entry_does_not_cost_the_whole_term_before_it`]
+
+## Engine
+
+- **A worker without the job could be told to go ahead.** The answer to "may I begin this step?" got lost, the run was
+  cancelled, and the repeated question got the stored answer: yes. The worker could then pay for a cancelled run. An
+  answer that lets a worker act now counts only while its lease stands.
+  [`a_repeated_begin_is_not_let_go_after_a_cancel`, `a_repeated_permission_ends_with_its_lease`]
+- **A late answer settled the wrong attempt.** A person who says "no, that mail did not go out" means one attempt. The
+  signal named only the step, so a slow second "no" could settle the next attempt, which did go out. The signal now
+  names the attempt, and is accepted only while that one is in doubt. [`an_answer_settles_only_the_attempt_it_is_about`]
+- **An old submission could run twice.** When a closed run was dropped to save memory, its key was forgotten with it,
+  and the same submission started a second run. A key now outlives its run by a week.
+  [`a_key_names_its_run_long_after_the_run_was_dropped`]
+- **A run with many sub-agents pushed out its own root.** Closed sub-agents and submissions shared one limit. They are
+  counted apart now. [`a_wide_tree_pushes_out_neither_its_root_nor_other_submissions`]
+- **Some runs never got their turn.** Workers got the oldest ready run, so one that kept crashing its worker, or took
+  many short naps, was always first. The queue is now in the order in which runs became ready.
+  [`runs_that_keep_crashing_their_workers_do_not_starve_the_others`,
+  `a_run_that_naps_all_the_time_does_not_starve_the_others`]
+- **A `budget` signal could get lost.** It raised the budget, but did not reach a run that was waiting for a signal of
+  that name. The first repair still lost one that came before the wait. [`an_awaited_budget_signal_is_delivered`,
+  `a_budget_signal_that_comes_before_the_await_is_kept`]
+- **A jump of the clock made requests count twice.** Clients were forgotten after some idle time. When a clock was wrong
+  or the machine had slept, that was all of them at once, and a repeated request was applied again. The newest 1,000
+  clients are now remembered however long they are idle. [`a_jump_in_time_does_not_apply_a_request_twice`]
+- **A leader whose clock was late stopped all timers.** Engine time never goes back, so no lease ended until the late
+  clock had caught up. The first repair added the largest difference ever seen, and jumped ahead for good when the clock
+  was put right. Now `HostClock` goes on from the engine's time at normal speed.
+  [`a_leader_whose_clock_is_late_does_not_stop_the_leases`,
+  `a_clock_that_is_put_right_neither_stops_time_nor_makes_it_jump`]
+
+## The cluster on real machines
+
+- **A node that had lost its disk could vote again.** If the first `kin up` was cut short, the next one still took every
+  empty folder for a new node. A node without its memory that votes can undo what was acknowledged. All data folders are
+  now made before the first node starts, and an empty one after that is a lost disk.
+  [`a_node_without_its_disk_stays_out_even_if_the_first_start_was_cut_short`,
+  `data_of_a_node_that_ran_counts_without_the_mark_of_a_finished_start`]
+- **Connections that said nothing shut everybody else out.** They used up all file descriptors, and then the node could
+  not write its snapshot and ended. Silent connections are now closed after a few seconds.
+  [`silent_connections_do_not_shut_everybody_else_out`]
+- **A step that was too large ran for ever.** The journal refused it, the worker gave up its lease, and the next worker
+  did the same again. What the run had reserved was never given back. The step now fails, and the agent can clean up.
+  [`what_is_too_large_for_the_journal_fails_and_the_money_comes_back`,
+  `a_run_with_a_note_in_its_journal_can_be_taken_over`]
+- **A frozen minority blocked the commands.** `kin submit` asked the nodes one after another and ran out of time at a
+  frozen one. [`commands_work_while_a_minority_is_frozen`]
+- **An unanswered `kin submit` could not be repeated safely.** It did not say which key it had made up, so trying again
+  meant a second run. It now prints the key. [`a_submission_without_an_answer_can_be_repeated_safely`]
+- **A used key hid another job.** `kin submit` said "was there already" even if the key belonged to a different job.
+  That is an error now. [`a_key_that_names_another_job_is_refused`]
+- **`kin up` and `kin down` got in each other's way.** Two at once could fail, or leave processes that nobody knew of.
+  They now take turns. [`two_starts_at_once_make_one_cluster`, `a_start_during_a_stop_loses_track_of_nobody`]
+- **`kin up` left half a cluster behind** if a port was taken, and could move into the ports of another cluster. It now
+  looks at all ports before it starts anything.
+  [`a_taken_port_is_named_before_anything_starts_and_another_can_be_chosen`,
+  `a_cluster_does_not_move_into_the_ports_of_another`]
+- **Processes that should have gone stayed.** A ledger with a full disk went on without being able to write, a process
+  that was just dying counted as running, and a killed `kin torture` left its processes behind.
+  [`a_ledger_that_cannot_write_ends_and_the_next_start_replaces_it`, `a_process_that_was_dying_is_replaced`,
+  `torture_takes_its_processes_along`]
+- **A lost leader could stop a cluster with much state for minutes.** Each question about the status of a node hashed
+  its whole state, on the one task that also runs Raft. Without a leader everybody asks everybody, so heartbeats and
+  votes came too late, again and again. The digest is now made only for those who ask for it, on another thread.
+  Snapshots are written there too. [`a_large_log_is_folded_early_and_a_large_state_holds_nobody_up`,
+  `the_log_goes_on_while_a_snapshot_is_written`]
+- **Large requests filled the memory.** The log was folded into a snapshot every 10,000 entries, however large they
+  were, so it could grow to gigabytes. Now bytes count as well.
+  [`a_large_log_is_folded_early_and_a_large_state_holds_nobody_up`, `bytes_are_counted_from_the_newest_snapshot`]
+- **`kin down` could kill strangers.** If the cluster ran in a container that shares the folder, the number in the pid
+  file was that of somebody else outside. The file now says where its number is valid.
+  [`processes_in_another_container_are_not_mistaken_for_ours`]
+- **`kin up` brought back the wrong worker.** After a crash, a worker that had used a real model was replaced by one
+  with canned answers, and those went into the journals of real runs. The folder now remembers which model the workers
+  use. [`workers_come_back_as_they_were_and_change_when_told`]
+- **A worker could get lost.** One `kin up` deleted a stale pid file while a process of another one, just killed, was
+  about to lock it. That process then ran on behind a file without a name.
+  [`whoever_claims_a_pid_file_can_be_found_by_it`]
+- **A clock that was wrong for a second freed submission keys.** Those of dropped runs were forgotten after a week, and
+  repeating such a submission booked again. The newest 10,000 keys are now kept whatever the clock says.
+  [`a_jump_in_time_does_not_free_a_key`]
+- **Half a request kept its connection for ever**, and 512 of them blocked the API. The body now has a time limit like
+  the head. [`half_a_request_does_not_keep_its_place`]
+- **Idle workers waited more than 20 s for a frozen leader** that could not answer them. A request for work now ends
+  after 2 s, and the next one finds the new leader. [`idle_workers_soon_leave_a_leader_that_is_frozen`]
+- **The id of the cluster was readable by everybody on the machine**, and it is enough to write into the log.
+  [`files_are_for_the_owner_only`]
+- **`kin up` promised too much and gave up too late.** It called a start a success although the ledger had refused its
+  file, and it kept ports for good on which nobody may listen.
+  [`a_ledger_that_refuses_its_file_is_not_called_a_success`, `ports_that_can_never_work_are_not_kept`]
+- **Commands left people guessing.** `kin submit --wait` said nothing about a paused run and took an outage for a
+  failure. `kin show 2` never mentioned that another run had the key `2`. `kin runs | head` panicked.
+  [`a_submission_that_waits_says_what_for_and_outlasts_an_outage`, `a_key_that_looks_like_an_id_is_told_apart`,
+  `a_reader_who_has_seen_enough_is_no_reason_to_panic`]
+- **After an upgrade a running `kin lab` could break a node and not mend it.** It looked for its program under a name
+  that now belonged to another file. [`a_lab_whose_program_was_replaced_can_still_mend`]
+
+## Claude Code sessions and the page
+
+- **A lease that had run out still showed.** A sleeping machine does not wake up for a timer, so the first question to
+  the local store afterwards saw a lease of the past. The store now looks at the clock before it answers.
+  [`a_session_that_overslept_its_lease_goes_on_if_nobody_else_came`]
+- **Two sessions were both told that they had started a job.** They had opened the same new key at the same moment, and
+  only the plan of the first one counted. The second is now told that the job exists. There is no test for this one.
+- **Messages stayed invisible after going back in time.** The page remembered the highest message it had shown and drew
+  only newer ones, but after a jump back the numbers are lower. A jump now clears that memory. There is no test for this
+  one.
+
+## The simulator and its checkers
+
+A checker that cries wolf is a bug too. Each of the first four was a violation in the correct build, and each history is
+kept in `crates/sim/scenarios`.
+
+- **The log checker looked at the write cache.** A lone leader writes the first entry of its term, loses power before
+  the entry is on the disk, and uses the same term again for something else. That is allowed, since nobody was told. The
+  checker now looks at what is on the disk. [`first-write-of-a-lone-leader-is-lost`]
+- **A short crash was not counted as a fault.** The watch looks every half second. A crash and a restart in between went
+  unseen, and the cluster was blamed for being late. Every op that changes something now counts.
+  [`a-crash-between-two-looks-is-a-fault-too`]
+- **A leader of a term that was over was held to newer decisions.** Votes that arrive late can make a leader of term 13
+  after the leader of term 14 has decided an entry. Raft allows that, because nobody listens to the old term. The
+  checker now remembers the term in which an entry was decided. It took 482,547 universes to see this once.
+  [`a-late-vote-crowns-a-leader-of-an-older-term`]
+- **The checker was less patient than an agent.** At the pace of the lab, a model step may need 163 seconds until its
+  eight attempts are used up, but after 60 seconds without progress the run counted as stuck. It took 810,630 universes.
+  [`a-step-that-fails-seven-times-is-not-stuck`, `a_step_may_use_up_its_attempts_before_the_run_counts_as_stuck`]
+- **A disk could not keep a write that nobody was told about.** After a power cut, a real disk may have all of the last
+  write although the news of it was lost. The simulated one always lost at least a part, so this was never tried.
+  [`a_torn_write_leaves_a_clean_prefix`]
+- **Lost submissions were looked for only at the end.** Hunts in the page and replays stop earlier and missed them. The
+  check now runs all the time.
+
+## Planted bugs
+
+The same hunter has to find twelve bugs that we planted. This is from eight hunts for each, on one thread. The scenario
+is the smallest that was found, and it is in `crates/sim/scenarios`.
+
+| planted bug | universes, mean and most | hunt and shrink | ops, nodes, workers, runs | breaks |
+|---|---|---|---|---|
+| CommitOldTerm | 13, 33 | 5.0 s | 11, 3, 1, 2 | `leader_completeness` |
+| ForgetVote | 2, 6 | 0.8 s | 2, 5, 0, 0 | `election_safety` |
+| AckBeforeFsync | 2, 2 | 0.1 s | 0, 3, 0, 0 | `durability` |
+| TruncateAlways | 2, 4 | 1.7 s | 1, 3, 0, 1 | `durability` |
+| StaleReads | 7, 19 | 1.1 s | 1, 3, 0, 1 | `read_linearizability` |
+| NoFencing | 9, 15 | 0.9 s | 1, 1, 2, 1 | `go_ahead` |
+| NoDedup | 1, 4 | 0.2 s | 1, 1, 0, 1 | `submit_once` |
+| SnapshotDropsSessions | 5, 18 | 0.4 s | 2, 1, 1, 1 | `state_machine_safety` |
+| EffectBeforeIntent | 11, 25 | 2.0 s | 1, 1, 1, 1 | `effect_once` |
+| BlindRetry | 20, 40 | 3.7 s | 1, 1, 4, 1 | `effect_once` |
+| ProbeWithoutFence | 99, 235 | 5.0 s | 1, 5, 5, 2 | `effect_once` |
+| FreshKeyOnRetry | 6, 15 | 0.5 s | 1, 1, 1, 1 | `effect_once` |
+
+The first hunter struck at random and never found CommitOldTerm in 3,000 universes. That bug needs the history of figure
+8 of the Raft paper, so now about one opponent in ten works towards it.
+
+## What the hunter does not see
+
+We also broke the code by hand in 33 other ways and let the hunter look at some 10,000 universes for each. It caught
+17, and 24 after we had made the checkers stricter. Six of the others make no difference in the simulator, as far as we
+can tell.
+Three stayed hidden because they need a rare coincidence: a vote for a candidate with an older log, which the round of
+pre-votes stops as well; a late snapshot that drops newer entries; and the second bug in this list, the refusal that
+confirms a read. Unit tests catch all three. The one for the vote was missing and is new:
+`a_vote_goes_only_to_a_log_that_is_as_new`. So a clean hunt is strong evidence, but no proof.

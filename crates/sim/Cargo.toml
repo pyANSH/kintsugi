@@ -1,0 +1,22 @@
+[package]
+name = "kintsugi-sim"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Deterministic simulator of Kintsugi, with fault injection, checkers, a bug hunter and a shrinker."
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+default = ["mutants"]
+# Scenarios with mutants need it. The node takes the agents and services from here without it.
+mutants = ["kintsugi-core/mutants"]
+
+[dependencies]
+kintsugi-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

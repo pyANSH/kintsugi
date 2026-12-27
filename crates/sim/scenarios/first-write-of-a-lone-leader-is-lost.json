@@ -1,0 +1,17 @@
+{"seed": 321, "nodes": 1, "workers": 2, "load": 2, "auto_approve": true, "timing": "fast", "mutants": [], "ops": [
+  {"at": 100000, "op": "crash_node", "node": 0, "torn": false},
+  {"at": 100000, "op": "restart_node", "node": 0},
+  {"at": 160000, "op": "crash_node", "node": 0, "torn": false},
+  {"at": 160000, "op": "restart_node", "node": 0},
+  {"at": 850000, "op": "crash_node", "node": 0, "torn": false},
+  {"at": 850000, "op": "restart_node", "node": 0},
+  {"at": 1100000, "op": "crash_node", "node": 0, "torn": false},
+  {"at": 1100000, "op": "restart_node", "node": 0},
+  {"at": 1220000, "op": "crash_node", "node": 0, "torn": false},
+  {"at": 1750000, "op": "restart_node", "node": 0},
+  {"at": 1810000, "op": "crash_node", "node": 0, "torn": false},
+  {"at": 1813000, "op": "restart_node", "node": 0},
+  {"at": 1980000, "op": "slow_disk", "node": 0, "fsync_us": 70000},
+  {"at": 2100000, "op": "crash_node", "node": 0, "torn": false},
+  {"at": 2100000, "op": "restart_node", "node": 0}
+]}
