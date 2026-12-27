@@ -140,7 +140,10 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
   or a payment made. Requests, answers and connections between nodes now carry a proof that the sender knows the token,
   and never the token itself. [`whoever_listens_for_a_dead_node_is_not_given_the_token`,
   `the_id_of_the_cluster_does_not_make_a_peer`, `a_stranger_is_not_taken_for_the_ledger`,
-  `a_request_counts_once_and_only_where_it_was_meant_to_go`]
+  `the_proof_of_another_does_not_count`, `a_request_counts_once_and_only_where_it_was_meant_to_go`]
+- **A stranger on the port of one dead node could end all workers.** If the other nodes were down as well for a moment,
+  his answer "wrong token" counted for the whole cluster, and a worker that is refused ends. Now all nodes have to say
+  it. [`a_stranger_who_turns_us_away_does_not_speak_for_the_cluster`]
 - **Every user of the machine could watch and break a cluster while `kin lab` ran.** The page had the secret for its
   buttons in it and was given to everybody, and the stream of all runs had no lock at all. `kin lab` now prints an
   address with a key that is new at each start, and shows nothing without it.

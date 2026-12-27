@@ -385,6 +385,26 @@ async fn whoever_listens_for_a_dead_node_is_not_given_the_token() {
     assert_eq!(again, ["HTTP/1.1 200 OK", "HTTP/1.1 401 Unauthorized"]);
 }
 
+/// While the others are down as well, for example until the next `kin up`. A worker that is refused ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stranger_who_turns_us_away_does_not_speak_for_the_cluster() {
+    let mut nodes = Nodes::start("refusal", 3);
+    nodes.leader().await;
+    let listener = Listener::instead_of(&mut nodes, 3).await;
+    nodes.kill(1);
+    nodes.kill(2);
+    let mut client = nodes.client().patience(Duration::from_secs(1));
+    let turn_away = async {
+        loop {
+            listener.hears("401 Unauthorized", "{}").await;
+        }
+    };
+    tokio::select! {
+        answer = client.stats() => assert!(matches!(answer, Err(Error::Unavailable(_))), "{answer:?}"),
+        () = turn_away => {}
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_id_of_the_cluster_does_not_make_a_peer() {
     let mut nodes = Nodes::start("impostor", 3);

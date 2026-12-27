@@ -250,16 +250,20 @@ impl Client {
             async move { (at, self.status(id, STATUS_TIMEOUT).await) }
         };
         let mut asked: FuturesUnordered<_> = self.nodes.iter().enumerate().map(ask).collect();
-        let (mut answers, mut trouble) = (0, None);
+        let (mut answers, mut refusals, mut trouble) = (0, 0, None);
         while let Some((at, status)) = asked.next().await {
             match status {
                 Ok(status) if status.node.role == "leader" => return Ok(Attempt::Ask(at)),
                 Ok(_) => answers += 1,
-                Err(e) => trouble = Some((at, e)),
+                Err(e) => {
+                    refusals += usize::from(matches!(e, Error::Refused(_)));
+                    trouble = Some((at, e));
+                }
             }
         }
         match trouble {
-            Some((_, Error::Refused(why))) if answers == 0 => Err(Error::Refused(why)),
+            // Not if only some say so: a stranger on the port of a dead node can, while the others start.
+            Some((_, Error::Refused(why))) if refusals == self.nodes.len() => Err(Error::Refused(why)),
             Some((at, Error::Unavailable(why) | Error::Refused(why))) => {
                 let (all, address) = (self.nodes.len(), &self.nodes[at].1);
                 Ok(Attempt::Failed(format!("{answers} of {all} nodes do, and none of them leads. {address}: {why}")))

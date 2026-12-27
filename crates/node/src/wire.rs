@@ -218,4 +218,35 @@ mod tests {
         a.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
         assert!(accept(&mut b, &node(7, "t", 2)).await.is_err());
     }
+
+    /// A stranger knows the names of everybody, and can ask living nodes. Nothing that they say helps him.
+    #[tokio::test]
+    async fn the_proof_of_another_does_not_count() {
+        let node = |id| Me { cluster: 7, token: "t".into(), id };
+        let hello = |from, to| Hello { version: VERSION, cluster: 7, from, to };
+
+        // He calls node 2 in the name of node 1, and gives back what node 2 proved to him.
+        let (mut his, mut two) = duplex(256);
+        let accepted = tokio::spawn(async move { accept(&mut two, &node(2)).await });
+        write_frame(&mut his, &hello(1, 2)).await.unwrap();
+        write_frame(&mut his, &[0u8; 16]).await.unwrap();
+        read_hello::<Hello>(&mut his).await.unwrap();
+        let (_, proof): (Number, Seal) = read_hello(&mut his).await.unwrap();
+        write_frame(&mut his, &proof).await.unwrap();
+        assert!(accepted.await.unwrap().is_err());
+
+        // Node 1 calls him in place of node 3. He asks node 2 the same, and passes on its answer.
+        let ((mut one, mut his), (mut other, mut two)) = (duplex(256), duplex(256));
+        let dialled = tokio::spawn(async move { dial(&mut one, &node(1), 3).await });
+        let _living = tokio::spawn(async move { accept(&mut two, &node(2)).await });
+        read_hello::<Hello>(&mut his).await.unwrap();
+        let number: Number = read_hello(&mut his).await.unwrap();
+        write_frame(&mut other, &hello(1, 2)).await.unwrap();
+        write_frame(&mut other, &number).await.unwrap();
+        read_hello::<Hello>(&mut other).await.unwrap();
+        let answer: (Number, Seal) = read_hello(&mut other).await.unwrap();
+        write_frame(&mut his, &hello(3, 1)).await.unwrap();
+        write_frame(&mut his, &answer).await.unwrap();
+        assert!(dialled.await.unwrap().is_err());
+    }
 }
