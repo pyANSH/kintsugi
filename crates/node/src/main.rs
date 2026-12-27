@@ -611,7 +611,7 @@ async fn submit(home: &Home, args: Submit) -> Result<ExitCode> {
     }
     let input = match args.input {
         Some(input) => input,
-        None => agents::sample_input(&args.agent, &mut Rng::new(random()?)).ok_or("this agent needs an input")?,
+        None => agents::payable_input(&args.agent, &mut Rng::new(random()?)).ok_or("this agent needs an input")?,
     };
     let key = args.key.map_or_else(|| random().map(|r| format!("cli-{r:016x}")), Ok)?;
     let mut client = client(home)?;

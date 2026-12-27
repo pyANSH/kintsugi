@@ -128,6 +128,10 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
   failure. `kin show 2` never mentioned that another run had the key `2`. `kin runs | head` panicked.
   [`a_submission_that_waits_says_what_for_and_outlasts_an_outage`, `a_key_that_looks_like_an_id_is_told_apart`,
   `a_reader_who_has_seen_enough_is_no_reason_to_panic`]
+- **A healthy cluster seemed to fail.** Without an input, `kin submit trip` made up a trip as the simulator does, and
+  there two of ten cost more than the traveller has. Whoever followed the README killed the leader, sent a trip and read
+  "insufficient funds". The trips that `kin submit` makes up can now all be paid. The simulator keeps its mix.
+  [`a_trip_without_an_input_can_be_paid`]
 - **After an upgrade a running `kin lab` could break a node and not mend it.** It looked for its program under a name
   that now belonged to another file. [`a_lab_whose_program_was_replaced_can_still_mend`]
 

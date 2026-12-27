@@ -368,6 +368,18 @@ pub fn sample_input(agent: &str, rng: &mut Rng) -> Option<String> {
     })
 }
 
+/// The same without the trips that cost more than the traveller has. Whoever submits a trip to see whether a cluster
+/// works would take their failure for a fault of the cluster.
+pub fn payable_input(agent: &str, rng: &mut Rng) -> Option<String> {
+    let too_dear = |t: &Trip| t.flight.cents + t.hotel.cents + fee(t) > opening_balance(&purse(&t.booking));
+    loop {
+        let input = sample_input(agent, rng)?;
+        if agent != "trip" || !decode(&input).is_ok_and(|t| too_dear(&t)) {
+            return Some(input);
+        }
+    }
+}
+
 fn sample_refund(rng: &mut Rng) -> Refund {
     let customer = pick(rng, &NAMES);
     let id = format!("KZ-{}", rng.range(1_000, 10_000));

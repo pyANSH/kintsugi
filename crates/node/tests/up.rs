@@ -501,6 +501,21 @@ fn a_ledger_that_cannot_write_ends_and_the_next_start_replaces_it() {
     until("all trips", || place.kin(&["runs"]).1.matches("done").count() == 12);
 }
 
+/// Somebody who tries a cluster has to see from the end of a trip that the cluster works.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_trip_without_an_input_can_be_paid() {
+    let place = Place::up("paid", 1, 3);
+    for _ in 0..25 {
+        let (fine, text) = place.kin(&["submit", "trip"]);
+        assert!(fine, "{text}");
+    }
+    let over = |runs: String| runs.matches("done").count() + runs.matches("failed").count();
+    until("all trips", || over(place.kin(&["runs", "--limit", "100"]).1) == 25);
+    for run in place.client().runs(100).await.unwrap() {
+        assert!(matches!(&run.status, RunStatus::Done(Ok(_))), "{:?}", run.status);
+    }
+}
+
 /// Every step of such a run is refused, again and again, unless the worker ends it.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_is_too_large_for_the_journal_fails_and_the_money_comes_back() {
