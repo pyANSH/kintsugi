@@ -397,37 +397,37 @@ async fn a_leader_goes_on_while_it_lists_large_runs() {
     nodes.run(1, &[]);
     nodes.leader().await;
     let mut client = nodes.client();
-    let (mut waits, mut lists) = (Vec::new(), Vec::new());
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    // Only received and not read: that would cost this process more than the node, and could hold up its own clock.
+    let ask = || {
+        let to = http.post(nodes.url(1, "/v1/query")).bearer_auth(&nodes.token);
+        let request = to.json(&json!({ "Runs": { "limit": 2000 } }));
+        tokio::spawn(async move { request.send().await.unwrap().error_for_status().unwrap().bytes().await.unwrap() })
+    };
+    let mut waits = Vec::new();
     for _ in 0..3 {
-        let list = |mut client: Client| async move { client.runs(2000).await };
-        let four: Vec<_> = (0..4).map(|_| tokio::spawn(list(nodes.client()))).collect();
-        let mut longest = Duration::ZERO;
-        while !four.iter().all(|l| l.is_finished()) {
+        let eight: Vec<_> = (0..8).map(|_| ask()).collect();
+        while !eight.iter().all(|l| l.is_finished()) {
             let begun = Instant::now();
             client.status(1, Duration::from_secs(10)).await.unwrap();
-            longest = longest.max(begun.elapsed());
+            waits.push(begun.elapsed());
         }
-        waits.push(longest);
-        lists.extend(four);
+        for page in eight {
+            let bytes = page.await.unwrap().len();
+            assert!(bytes < 10_000_000, "{bytes} bytes in one answer, whatever was asked for");
+        }
     }
     // The machine may be busy or slow, so the measure is what it needs now to copy as much once.
     let much = vec!["x".repeat(1_000_000); 100];
     let begun = Instant::now();
     assert_eq!(std::hint::black_box(much.clone()).len(), 100);
     let copy = begun.elapsed();
-    waits.sort();
-    assert!(waits[1] < copy * 2, "four lists at once held up others for {waits:?}, and one copy takes {copy:?}");
-    for list in lists {
-        let ids: Vec<_> = list.await.unwrap().unwrap().iter().map(|run| run.id).collect();
-        assert!(ids.iter().copied().eq((1..=100).rev()), "newest first, and each of them once: {ids:?}");
-    }
+    // Added up, so that a moment without a processor does not count.
+    let waited: Duration = waits.iter().filter(|w| **w > copy / 2).sum();
+    assert!(waited < copy * 8, "24 lists held up others for {waited:?}, and one copy takes {copy:?}");
 
-    // No answer is much larger than a page, whatever was asked for.
-    let http = reqwest::Client::builder().no_proxy().build().unwrap();
-    let ask =
-        http.post(nodes.url(1, "/v1/query")).bearer_auth(&nodes.token).json(&json!({ "Runs": { "limit": 2000 } }));
-    let page = ask.send().await.unwrap().bytes().await.unwrap();
-    assert!(page.len() < 10_000_000, "{} bytes in one answer", page.len());
+    let ids: Vec<_> = client.runs(2000).await.unwrap().iter().map(|run| run.id).collect();
+    assert!(ids.iter().copied().eq((1..=100).rev()), "newest first, and each of them once: {ids:?}");
     assert_eq!(client.runs(12).await.unwrap().last().unwrap().id, 89);
 }
 

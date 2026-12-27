@@ -33,7 +33,7 @@ use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{sleep, timeout, timeout_at};
 
 /// To be raised when [`Request`], [`Answer`] or an engine type in them changes: two versions of `kin` may meet during
-/// an upgrade.
+/// an upgrade. `Query::Runs` got the field `before` without that, since nobody sends this query to a local store.
 const PROTOCOL: u16 = 2;
 const CLUSTER: u64 = 0;
 /// Snapshot after this many entries. A session that only keeps its lease writes three a minute.
