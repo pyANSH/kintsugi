@@ -477,6 +477,8 @@ fn an_at_most_once_step_is_settled_before_it_runs_again() {
         let id = l.submit("k", 100);
         let w = l.lease();
         l.begin(w, 0, "mail", AtMostOnce);
+        // The attempt may still be under way, and a fence only stops older epochs.
+        assert_eq!(l.resolve(w, 0, happened), Reply::NotFound);
         l.tick(LEASE);
         let w = l.lease();
         let doubt = Reply::InDoubt { key: "r1/s0".into() };

@@ -1546,6 +1546,33 @@ fn a_refusal_of_an_old_term_does_not_confirm_a_read_of_the_new_one() {
     }
 }
 
+/// Node 0 leads in term 1 and again later. What the others answered in its first term, they may have replaced since.
+#[test]
+fn an_answer_to_an_old_term_does_not_count() {
+    let mut c = Cluster::new(3);
+    assert!(c.elect(0));
+    c.lose(|_, _, _| true);
+    c.run(ELECTION);
+    assert!(!c.is_leader(0));
+    c.heal();
+    assert!(c.elect(0));
+    assert!(c.raft(0).term() > 1);
+    c.lose(|_, _, _| true);
+    let (_, index) = c.propose(0).unwrap();
+    c.read(0).unwrap();
+    c.settle();
+    // Whatever the number of the message was.
+    for round in 1..100 {
+        for from in 1..3 {
+            let late = Msg::AppendResp { term: 1, ok: true, match_index: index, hint: index + 1, round };
+            c.raft_mut(0).step(from, late);
+        }
+    }
+    c.settle();
+    assert_eq!((c.raft(0).commit(), c.oracle.answered), (index - 1, 0));
+    c.assert_safe();
+}
+
 #[test]
 fn a_new_leader_reads_only_after_its_first_commit() {
     let mut c = Cluster::new(3);
@@ -1595,6 +1622,26 @@ fn strangers_are_ignored() {
         c.raft_mut(0).step(from, append(99, (0, 0), vec![], 0));
     }
     assert_eq!(c.raft(0), &before);
+}
+
+/// No correct node sends any of these, and no history in the simulator has one.
+#[test]
+fn what_cannot_be_true_changes_nothing() {
+    let mut follower = Raft::new(config(0, 3), Durable::default());
+    follower.step(1, append(1, (0, 0), vec![entry(1, 1)], 1));
+    drain(&mut follower);
+    follower.step(1, append(1, (1, 1), vec![entry(1, 2), entry(1, 4)], 1));
+    assert_eq!(follower.last_index(), 1, "a message with a hole");
+    follower.step(2, append(2, (0, 0), vec![entry(2, 1)], 1));
+    assert_eq!(follower.term_at(1), Some(1), "another entry in the place of a decided one");
+
+    let mut c = Cluster::new(3);
+    assert!(c.elect(0));
+    let (term, progress) = (c.raft(0).term(), c.raft(0).progress());
+    c.raft_mut(0).step(1, Msg::AppendResp { term, ok: true, match_index: 99, hint: 100, round: 1 });
+    assert_eq!(c.raft(0).progress(), progress, "a follower has more than was sent");
+    c.raft_mut(0).step(1, append(term, (0, 0), vec![], 0));
+    assert!(c.is_leader(0), "somebody else leads in the same term");
 }
 
 #[test]

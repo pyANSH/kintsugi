@@ -705,7 +705,7 @@ mod tests {
                     }
                     _ => {}
                 }
-                if !goes_on {
+                if !goes_on || !world.violations().is_empty() {
                     break;
                 }
             }
