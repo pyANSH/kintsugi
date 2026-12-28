@@ -109,8 +109,8 @@ pub struct Status {
     pub leader: Option<NodeId>,
     pub stats: Stats,
     /// What this node would write into the log as the time now. Leases and deadlines go by that of the leader, which
-    /// may be ahead of the clock on the wall.
-    #[serde(default)]
+    /// may be ahead of the clock on the wall. If a node of an earlier version does not tell it, the wall counts.
+    #[serde(default = "wall")]
     pub clock: Millis,
     /// Leader only: workers that asked for work, and how many milliseconds ago they last did. 0: waits for some.
     pub workers: Vec<(WorkerId, Millis)>,
@@ -896,6 +896,15 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
         assert!(core.settle().is_err());
         assert!(call.try_recv().is_err());
+    }
+
+    /// The page counts deadlines by this clock. By one that stands at 0 they would be more than fifty years away.
+    #[test]
+    fn a_node_that_does_not_tell_its_time_goes_by_the_wall() {
+        let mut old = serde_json::to_value(Status { clock: 5, ..Status::default() }).unwrap();
+        assert_eq!(serde_json::from_value::<Status>(old.clone()).unwrap().clock, 5);
+        old.as_object_mut().unwrap().remove("clock");
+        assert!(serde_json::from_value::<Status>(old).unwrap().clock >= wall() - 60_000);
     }
 
     /// What a node prints is what its clients read, and long lists come in parts of which none is empty.

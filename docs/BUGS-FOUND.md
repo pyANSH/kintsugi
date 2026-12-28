@@ -168,6 +168,9 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
   the later time, and its deadlines follow that. The page counted from the clock on the wall. With a clock that had been
   600 s ahead, it said "Decide within 716 s" about a question that is open for 120 s. Each node now tells its time, and
   the page goes by that of the leader. [`a_deadline_is_shown_by_the_clock_that_ends_it`]
+- **With nodes of the version before that, the deadline was more than fifty years away.** They do not tell their time,
+  and a new `kin lab` took that for the year 1970. For such a node the clock on the wall counts again.
+  [`a_node_that_does_not_tell_its_time_goes_by_the_wall`]
 - **Commands left people guessing.** `kin submit --wait` said nothing about a paused run and took an outage for a
   failure. `kin show 2` never mentioned that another run had the key `2`. `kin runs | head` panicked.
   [`a_submission_that_waits_says_what_for_and_outlasts_an_outage`, `a_key_that_looks_like_an_id_is_told_apart`,
