@@ -277,7 +277,7 @@ FAULTS = [
     ("claim-revives", "A claim starts a run again that is over", HUNT, RUNS,
      "RunStatus::Leased { .. } | RunStatus::Done(_) |",
      "RunStatus::Done(_) if FAULT => {}\n            RunStatus::Leased { .. } | RunStatus::Done(_) |"),
-    ("refused-claim", "A worker whose claim is refused loses the run that it has", TEST, RUNS,
+    ("refused-claim", "A worker whose claim is refused loses the run that it has", HUNT, RUNS,
      "        let run = self.table.get(id).ok_or(Reply::NotFound)?;\n        let fenced",
      "        if FAULT {\n            self.take_back_from(worker);\n        }\n"
      "        let run = self.table.get(id).ok_or(Reply::NotFound)?;\n        let fenced"),

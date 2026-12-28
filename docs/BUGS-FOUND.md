@@ -401,6 +401,11 @@ kept in `crates/sim/scenarios`.
   went to somebody else in the meantime, the old answer, "go ahead", must not reach it any more. The core takes care of
   that, but the rule about who may go on skipped all repeated requests. So this guard could be taken away, and no hunt
   noticed. The rule now covers them, and a hunt finds the missing guard. [`a_repeated_permission_ends_with_the_lease`]
+- **Two tests passed without the code that they were about.** One says that a repeated request keeps a client from
+  being forgotten. But it had so few clients that only one was forgotten, and that was another one. The other says that
+  the results of sub-agents stay while their parent is open. It had only two sub-agents, and up to 1,000 stay in any
+  case. Both guards could be taken away. [`idle_sessions_go_at_the_same_log_entry_everywhere`,
+  `a_parent_gets_the_results_of_more_children_than_are_kept`]
 - **Work had to go on only after everything was repaired.** A cluster that needs all of its nodes for a majority looked
   healthy. Now the work also has to go on while a minority is down or cut off, and about every fourth universe ends like
   that. [`a_minority_that_stays_down_is_no_excuse`, `work_goes_on_while_a_minority_is_down_and_links_are_cut`]
@@ -450,39 +455,52 @@ The first hunter struck at random and never found CommitOldTerm in 3,000 univers
 
 ## What the hunter does not see
 
-`tests/faults.py` has 131 other faults. Each takes one condition or one value out of the core: who may vote, what counts
-as decided, what a snapshot holds, which epoch may act, which signal ends a wait. It leaves out only what saves messages
-or time. Each fault is switched on alone, for a hunt of up to one minute on 4 threads, which is about 20,000 universes,
-and for the tests of the core and the simulator.
+`tests/faults.py` has 160 other faults. Each takes one condition or one value out of the core: who may vote, what counts
+as decided, what a snapshot holds, which epoch may act, which signal ends a wait. The list is not complete, and most of
+what only saves messages or time is not in it. Each fault is switched on alone, for a hunt of up to one minute on
+4 threads, which is about 20,000 universes, and for the tests of the core and the simulator.
 
-- **The hunt finds 79.** 70 of them take no more than 100 universes.
-- **Only tests find 50.** So a clean hunt is strong evidence, but no proof.
-- **Nobody finds two, and we think that they do no harm.** A node grants a pre-vote to a candidate whose term is over.
-  Then the candidate is refused in the real vote. Or a node grants a real vote to such a candidate. The answer carries
-  the newer term, and the vote is kept for that term like any other.
+- **The hunt finds 85.** 71 of them take no more than 100 universes, and three take more than 8,000. With one more the
+  hunt hangs in its first universe.
+- **Only tests find 72.** So a clean hunt is strong evidence, but no proof.
+- **Nobody finds three, and we think that they do no harm.** A node grants a pre-vote to a candidate whose term is
+  over. Then the candidate is refused in the real vote. Or a node grants a real vote to such a candidate. The answer
+  carries the newer term, and the vote is kept for that term like any other. Or a node forgets for a moment that the
+  snapshot it just got covers its log. The next write puts that right, and nobody looks at it before.
 
-When we wrote this list, nobody saw six more of its faults. All six have a test now:
-`an_answer_to_an_old_term_does_not_count`, `what_cannot_be_true_changes_nothing` (four of them) and
-`an_at_most_once_step_is_settled_before_it_runs_again`.
+When we wrote this list, nobody saw 20 more of its faults. All of them have a test now:
 
-Why the hunt does not see those 50:
+- `what_cannot_be_true_changes_nothing` (five of them) and `an_answer_to_an_old_term_does_not_count`
+- `late_answers_do_not_count_in_the_next_campaign` (three)
+- `a_late_message_does_not_take_back_what_is_decided` and `a_lost_disk_does_not_take_back_what_is_decided`
+- `a_batch_holds_at_least_one_entry` and `only_applied_state_can_be_compacted`
+- `idle_sessions_go_at_the_same_log_entry_everywhere` (two)
+- `an_at_most_once_step_is_settled_before_it_runs_again`
+- `a_worker_waits_only_for_answers_about_the_attempt_in_doubt` (two)
+- `the_key_of_a_child_is_free_for_clients` and `a_parent_gets_the_results_of_more_children_than_are_kept`
 
-- **Five need a rare coincidence.** These are the dangerous ones. A node votes for a candidate with an older log, which
-  the round of pre-votes stops as well. An answer to an earlier term of a leader counts in a later one. A late snapshot
-  drops newer entries. A read is confirmed by answers that left before it came, or by a refusal, which is the second bug
-  on this page.
-- **17 break no rule.** They cost time or traffic, another guard does the same work, or a number is wrong that no rule
+Why the hunt does not see those 72:
+
+- **Seven need a rare coincidence.** These are the dangerous ones. A node votes for a candidate with an older log,
+  which the round of pre-votes stops as well. An answer to an earlier term of a leader counts in a later one. A leader
+  that lost its office goes on sending entries. A late snapshot drops newer entries, or a late message makes a node
+  forget what is decided, and then an old snapshot can do the same. A read is confirmed by answers that left before it
+  came, or by a refusal, which is the second bug on this page.
+- **23 break no rule.** They cost time or traffic, another guard does the same work, or a number is wrong that no rule
   looks at. A leader without heartbeats is one of them: it is replaced all the time, but the work goes on.
-- **28 are about things that never happen in the simulator:**
+- **42 are about things that never happen in the simulator:**
   - The engine drops old closed runs, sub-agents, submission keys and client sessions to save memory. It keeps 1,000
     or more of each, and no universe is that large.
-  - A worker reports a step again that is finished, settles one that is not in doubt, or shortens its own lease. The
-    workers of the simulator do not make such mistakes.
+  - A worker reports a step again that is finished, settles one that is not in doubt, waits for an answer about another
+    one, or shortens its own lease. The workers of the simulator do not make such mistakes.
   - An agent contradicts its journal. The agents of the simulator never change their minds.
   - A node loses its disk, finds a hole in its log, or gets messages that no correct node sends.
+  - The program around the core drops the log for a wrong snapshot, or sets the size of a batch to zero.
+  - A client uses the key of a sub-agent, or a parent starts no sub-agents at all.
 
-`python3 tests/faults.py` prints the whole table. It takes about an hour and ends with an error if a result is not the
-expected one. With `--quick` it only checks that every fault can still be planted, which CI does for every change.
+`python3 tests/faults.py` prints the whole table. With 8 threads it takes about 80 minutes. It ends with an error if a
+result is not the expected one. With `--quick` it only checks that every fault can still be planted, which CI does for
+every change.
 
 The hunter runs Raft and the engine as they are, but not the node around them. What remains unproven there:
 

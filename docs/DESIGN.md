@@ -156,7 +156,7 @@ ops, then over load, workers, nodes and times. Output: a `Scenario` as JSON that
 play. `crates/core/src/mutants.rs` has twelve bugs that can be planted, for `kin hunt --mutant` in a build with
 `--features mutants`. The tests demand that the hunter finds each of them and that the correct build survives. The page
 runs the same hunter in slices.
-`tests/faults.py` takes 131 more safeguards out of a copy of the code, one at a time, and shows which of them the
+`tests/faults.py` takes 160 more safeguards out of a copy of the code, one at a time, and shows which of them the
 hunter finds, which only a test finds, and which nobody finds.
 
 - Every seed has its own mix of faults and hardly ever all of them (swarm testing), since one kind of fault can hide
