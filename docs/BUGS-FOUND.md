@@ -353,21 +353,20 @@ kept in `crates/sim/scenarios`.
 - **Work had to go on only after everything was repaired.** A cluster that needs all of its nodes for a majority looked
   healthy. Now the work also has to go on while a minority is down or cut off, and about every fourth universe ends like
   that. [`a_minority_that_stays_down_is_no_excuse`, `work_goes_on_while_a_minority_is_down_and_links_are_cut`]
-- **The real node could have sent before it had written, and every check would have passed.** The simulator tests the
+- **The real node could have sent before it had written, and nothing would have shown it.** The simulator tests the
   order "write, fsync, send" in its own loop. The node and the local store have loops of their own. With the messages
-  sent first in the node, which is the planted bug AckBeforeFsync, all tests and one minute of `kin torture` passed.
-  Raft now hands out the messages, the committed entries and the reads only when the host says that the rest is written,
-  and that ends its access to what it had to write. The wrong order does not compile any more, in any of the three
-  loops.
-  [the second example of `Ready`, which must not compile]
-- **A missing fsync showed nowhere.** Without the fsync of the log all tests passed too, since a killed process does not
-  lose what the system still has in memory. In a debug build the storage now panics if it calls something durable that
-  was written, renamed or created without an fsync. We took out each fsync of the storage and of the first `kin up` that
-  the promise depends on, eight and four, and the tests noticed every one. [`a_forgotten_fsync_is_noticed`]
-- **The guards in the loop of the node had no tests.** The simulated node has the same ones, but in other code. There
-  are four tests now. A leader that was replaced must not answer its callers with what the new leader decided, and it
-  must tell them that it does not lead. A read has to wait for what was decided before it. A snapshot from the leader
-  has to replace the state. After a failed write nobody gets an answer.
+  sent first in the node, which is the planted bug AckBeforeFsync, the unit tests, those of the storage, the cluster and
+  `kin up`, and one minute of `kin torture` passed. Raft now hands out the messages, the committed entries and the reads
+  only when the host says that the rest is written, and that ends its access to what it had to write. The wrong order
+  does not compile any more, in any of the three loops. [the second example of `Ready`, which must not compile]
+- **A missing fsync showed nowhere.** Without the fsync of the log the same tests passed, since a killed process does
+  not lose what the system still has in memory. In a debug build the storage now panics if it calls something durable
+  that was written, renamed or created without an fsync. We took out each fsync of the storage and of the first `kin up`
+  that the promise depends on, eight and four, and the tests noticed every one. [`a_forgotten_fsync_is_noticed`]
+- **The guards in the loop of the node had no tests of their own.** The simulated node has the same ones, but in other
+  code. There are four tests now. A leader that was replaced must not answer its callers with what the new leader
+  decided, and it must tell them that it does not lead. A read has to wait for what was decided before it. A snapshot
+  from the leader has to replace the state. After a failed write nobody gets an answer.
   [`a_leader_that_was_replaced_answers_nobody_with_what_the_new_one_decided`,
   `a_read_waits_for_what_was_decided_before_it`, `a_snapshot_from_the_leader_replaces_the_state`,
   `a_node_whose_disk_fails_ends_without_an_answer`]
