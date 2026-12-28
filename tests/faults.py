@@ -6,9 +6,9 @@
   python3 tests/faults.py --quick         only checks that every fault can still be planted, and that it compiles
   python3 tests/faults.py --mutants       the table of the twelve bugs in crates/core/src/mutants.rs instead
 
-It copies the files that git knows into a folder of its own and plants all faults there at once, each behind a switch
-in the environment. So one build is enough. Then it switches on one fault after the other, for a hunt and for the tests
-of the core and the simulator. With no fault switched on, everything has to pass. It ends with 1 if a result is not the
+It copies the crates into a folder of its own and plants all faults there at once, each behind a switch in the
+environment. So one build is enough. Then it switches on one fault after the other, for a hunt and for the tests of the
+core and the simulator. With no fault switched on, everything has to pass. It ends with 1 if a result is not the
 expected one. The list is long, but not complete. Most of what only saves messages or time is not in it.
 
 The expected results are for one minute on four threads of a fast desktop, which is some 20,000 universes. On a slow
@@ -512,8 +512,8 @@ SKIP = ["mutants::", "planted_bug", "mutants_are_caught", "a_find_shrinks", "the
 
 def plant(folder, faults):
     """Copies the repository and plants the faults. Returns what is wrong with their texts."""
-    names = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, check=True, capture_output=True, text=True).stdout
-    texts = {name: (ROOT / name).read_bytes() for name in names.split("\0") if name and (ROOT / name).is_file()}
+    sources = [path for path in [*ROOT.glob("*"), *(ROOT / "crates").rglob("*")] if path.is_file()]
+    texts = {str(path.relative_to(ROOT)): path.read_bytes() for path in sources}
     edits, wrong = {}, []
     for name, _, _, file, old, new, *_ in faults:
         text = texts[file].decode()
