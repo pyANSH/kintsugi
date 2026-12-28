@@ -39,12 +39,7 @@ impl Lab {
     }
 
     fn submit_for(&mut self, agent: &str, key: &str, token_budget: u64) -> RunId {
-        match self.cmd(Command::Submit {
-            key: key.into(),
-            agent: agent.into(),
-            input: "i".into(),
-            token_budget,
-        }) {
+        match self.cmd(Command::Submit { key: key.into(), agent: agent.into(), input: "i".into(), token_budget }) {
             Reply::Submitted { run, .. } => run,
             other => panic!("{other:?}"),
         }
@@ -92,12 +87,7 @@ impl Lab {
         self.cmd(Command::StepEnd { run, epoch, seq, result, tokens: 10, retry_ms: Some(retry_ms) })
     }
 
-    fn resolve(
-        &mut self,
-        (run, epoch): (RunId, Epoch),
-        seq: u32,
-        happened: Option<Result<&str, &str>>,
-    ) -> Reply {
+    fn resolve(&mut self, (run, epoch): (RunId, Epoch), seq: u32, happened: Option<Result<&str, &str>>) -> Reply {
         self.cmd(Command::StepResolve { run, epoch, seq, happened: happened.map(text) })
     }
 
@@ -190,14 +180,10 @@ fn a_run_from_submit_to_finish() {
 fn a_key_names_one_run_for_every_client() {
     let mut l = lab();
     let id = l.submit("k", 1);
-    let again =
-        Command::Submit { key: "k".into(), agent: "other".into(), input: "other".into(), token_budget: 9 };
+    let again = Command::Submit { key: "k".into(), agent: "other".into(), input: "other".into(), token_budget: 9 };
     assert_eq!(l.cmd(again), Reply::Submitted { run: id, existing: true });
     assert_eq!(l.engine.runs().count(), 1);
-    assert_eq!(
-        l.engine.query(&Query::RunByKey("k".into())),
-        QueryReply::Run(Some(Box::new(l.run(id).clone())))
-    );
+    assert_eq!(l.engine.query(&Query::RunByKey("k".into())), QueryReply::Run(Some(Box::new(l.run(id).clone()))));
     assert_eq!(l.engine.query(&Query::RunByKey("z".into())), QueryReply::Run(None));
 }
 
@@ -524,14 +510,8 @@ fn a_retried_begin_gets_its_first_answer() {
     let mut l = lab();
     let id = l.submit("k", 100);
     let w = l.lease();
-    let begin = Command::StepBegin {
-        run: id,
-        epoch: w.1,
-        seq: 0,
-        name: "m".into(),
-        kind: AtMostOnce,
-        input: "".into(),
-    };
+    let begin =
+        Command::StepBegin { run: id, epoch: w.1, seq: 0, name: "m".into(), kind: AtMostOnce, input: "".into() };
     assert_eq!(l.send(7, 1, begin.clone()), proceed(1, "r1/s0"));
     assert_eq!(l.send(7, 1, begin), proceed(1, "r1/s0"));
     assert_eq!(l.step(id, 0).attempts, 1);
@@ -563,14 +543,8 @@ fn a_repeated_permission_ends_with_its_lease() {
     let poll = Command::Poll { worker: 1, agents: vec![], lease_ms: LEASE };
     let Reply::Assigned(Some(a)) = l.send(6, 1, poll.clone()) else { panic!() };
     assert_eq!(l.send(6, 1, poll.clone()), Reply::Assigned(Some(a)), "still good");
-    let begin = |epoch| Command::StepBegin {
-        run: id,
-        epoch,
-        seq: 0,
-        name: "fax".into(),
-        kind: AtMostOnce,
-        input: "x".into(),
-    };
+    let begin =
+        |epoch| Command::StepBegin { run: id, epoch, seq: 0, name: "fax".into(), kind: AtMostOnce, input: "x".into() };
     assert_eq!(l.send(7, 1, begin(1)), proceed(1, "r1/s0"));
     let beat = Command::Heartbeat { run: id, epoch: 1, lease_ms: 0 };
     assert_eq!(l.send(9, 1, beat.clone()), Reply::Ok);
@@ -599,8 +573,7 @@ fn a_repeated_report_keeps_its_answer_after_the_lease() {
     l.submit("k", 100);
     let w = l.lease();
     l.begin(w, 0, "pay", Keyed);
-    let end =
-        Command::StepEnd { run: w.0, epoch: w.1, seq: 0, result: text(Ok("")), tokens: 1, retry_ms: None };
+    let end = Command::StepEnd { run: w.0, epoch: w.1, seq: 0, result: text(Ok("")), tokens: 1, retry_ms: None };
     assert_eq!(l.send(7, 1, end.clone()), Reply::Ok);
     l.tick(LEASE);
     // It says what happened, not what may be done.
@@ -888,14 +861,7 @@ fn a_budget_signal_that_comes_before_the_await_is_kept() {
     assert_eq!(l.run(id).token_budget, 510, "delivery adds nothing");
 
     // Neither is it lost on a run that it wakes from its pause.
-    l.cmd(Command::StepBegin {
-        run: id,
-        epoch: 1,
-        seq: 1,
-        name: "model:a".into(),
-        kind: Idempotent,
-        input: "".into(),
-    });
+    l.cmd(Command::StepBegin { run: id, epoch: 1, seq: 1, name: "model:a".into(), kind: Idempotent, input: "".into() });
     l.cmd(Command::StepEnd { run: id, epoch: 1, seq: 1, result: Ok("".into()), tokens: 510, retry_ms: None });
     assert_eq!(l.begin(w, 2, "model:b", Idempotent), Reply::Parked);
     assert_eq!(l.signal(id, "budget", "7"), Reply::Ok);
@@ -930,8 +896,7 @@ fn a_child_that_ends_at_once_still_finds_its_parent_waiting() {
     let mut l = lab();
     let id = l.submit("k", 1);
     let parent = l.lease();
-    let spawn =
-        Command::SpawnAll { run: id, epoch: parent.1, seq: 0, children: vec![("c".into(), "".into(), 0)] };
+    let spawn = Command::SpawnAll { run: id, epoch: parent.1, seq: 0, children: vec![("c".into(), "".into(), 0)] };
     assert_eq!(l.send(7, 1, spawn.clone()), Reply::Parked);
     let child = l.poll(2).unwrap();
     l.finish((child.run, child.epoch), Ok("fast"));
@@ -1027,8 +992,7 @@ fn idle_sessions_go_at_the_same_log_entry_everywhere() {
     assert!(l.engine.session_reply(7, 1).is_some(), "an hour is not over an hour");
     l.send(8, 1, idle.clone()); // A repeat keeps the session alive.
     l.send(9, 2, idle); // And so does a new request.
-    let mut restored: Engine =
-        postcard::from_bytes(&postcard::to_allocvec(&l.engine.for_snapshot()).unwrap()).unwrap();
+    let mut restored: Engine = postcard::from_bytes(&postcard::to_allocvec(&l.engine.for_snapshot()).unwrap()).unwrap();
     l.tick(1);
     assert_eq!([7, 10, 11, 12].map(|client| l.engine.session_reply(client, 1).is_some()), [false, false, false, true]);
     assert!(l.engine.session_reply(8, 1).is_some());
@@ -1220,8 +1184,7 @@ fn outcome(rng: &mut Rng) -> Result<String, String> {
 /// Half of the time what a sensible worker would do next with this run, otherwise anything at all.
 fn random_command(rng: &mut Rng, engine: &Engine, workers: u64) -> Command {
     let runs: Vec<&Run> = engine.runs().collect();
-    let leased: Vec<&Run> =
-        runs.iter().copied().filter(|r| matches!(r.status, RunStatus::Leased { .. })).collect();
+    let leased: Vec<&Run> = runs.iter().copied().filter(|r| matches!(r.status, RunStatus::Leased { .. })).collect();
     let target = if !leased.is_empty() && rng.chance(800_000) {
         Some(pick(rng, &leased))
     } else if runs.is_empty() {
@@ -1305,14 +1268,7 @@ fn random_command(rng: &mut Rng, engine: &Engine, workers: u64) -> Command {
         10 => Command::Heartbeat { run, epoch, lease_ms: ms },
         11..=15 => {
             let i = rng.range(0, 3) as usize;
-            Command::StepBegin {
-                run,
-                epoch,
-                seq,
-                name: NAMES[i].into(),
-                kind: KINDS[i],
-                input: String::new(),
-            }
+            Command::StepBegin { run, epoch, seq, name: NAMES[i].into(), kind: KINDS[i], input: String::new() }
         }
         16 => Command::StepEnd { run, epoch, seq, result: outcome(rng), tokens: ms, retry_ms: None },
         17 => Command::StepResolve { run, epoch, seq, happened: None },
@@ -1323,12 +1279,7 @@ fn random_command(rng: &mut Rng, engine: &Engine, workers: u64) -> Command {
         }
         20 => {
             let n = rng.range(0, 4);
-            Command::SpawnAll {
-                run,
-                epoch,
-                seq,
-                children: (0..n).map(|i| ("c".into(), i.to_string(), 20)).collect(),
-            }
+            Command::SpawnAll { run, epoch, seq, children: (0..n).map(|i| ("c".into(), i.to_string(), 20)).collect() }
         }
         21 => Command::Finish { run, epoch, result: outcome(rng) },
         22..=23 => Command::Signal { run, name: pick(rng, &SIGNALS).into(), payload: ms.to_string() },
@@ -1388,9 +1339,7 @@ fn check_state(engine: &Engine) -> Result<(), String> {
                 }
             }
             RunStatus::Waiting => match open {
-                Some(StepState::Backoff { until, .. } | StepState::Sleeping { until }) => {
-                    deadlines.push(*until)
-                }
+                Some(StepState::Backoff { until, .. } | StepState::Sleeping { until }) => deadlines.push(*until),
                 Some(StepState::AwaitingSignal { name, until }) => {
                     ensure!(!run.mailbox.contains_key(name), "run {id}: waits for a signal it has");
                     deadlines.extend(until);
@@ -1408,9 +1357,7 @@ fn check_state(engine: &Engine) -> Result<(), String> {
             RunStatus::Ready | RunStatus::Paused => ensure!(
                 matches!(
                     open,
-                    None | Some(
-                        StepState::Started { .. } | StepState::InDoubt { .. } | StepState::Backoff { .. }
-                    )
+                    None | Some(StepState::Started { .. } | StepState::InDoubt { .. } | StepState::Backoff { .. })
                 ),
                 "run {id}: {:?} during a wait",
                 run.status
@@ -1438,10 +1385,7 @@ fn check_state(engine: &Engine) -> Result<(), String> {
 }
 
 fn refused(cmd: &Command, reply: &Reply) -> bool {
-    matches!(
-        (cmd, reply),
-        (_, Reply::Fenced { .. } | Reply::NotFound) | (Command::Claim { .. }, Reply::Parked)
-    )
+    matches!((cmd, reply), (_, Reply::Fenced { .. } | Reply::NotFound) | (Command::Claim { .. }, Reply::Parked))
 }
 
 /// Nobody is told to act without a lease, however old the request and however often it was repeated.
@@ -1452,8 +1396,7 @@ fn check_permission(after: &Engine, cmd: &Command, reply: &Reply) -> Result<(), 
         | (Command::Heartbeat { run, epoch, .. }, Reply::Ok) => (*run, *epoch),
         _ => return Ok(()),
     };
-    let holds =
-        after.run(run).is_some_and(|r| r.epoch == epoch && matches!(r.status, RunStatus::Leased { .. }));
+    let holds = after.run(run).is_some_and(|r| r.epoch == epoch && matches!(r.status, RunStatus::Leased { .. }));
     ensure!(holds, "run {run}: epoch {epoch} is not the holder, yet was told {reply:?}");
     Ok(())
 }
@@ -1468,21 +1411,12 @@ fn check_change(before: &Engine, after: &Engine, cmd: &Command, reply: &Reply) -
         };
         ensure!(!closed(old) || new == old, "closed run {id} changed");
         for (a, b) in old.journal.iter().zip(&new.journal) {
-            ensure!(
-                !matches!(a.state, StepState::Done(_)) || a == b,
-                "run {id}: finished step {} changed",
-                a.seq
-            );
+            ensure!(!matches!(a.state, StepState::Done(_)) || a == b, "run {id}: finished step {} changed", a.seq);
         }
         ensure!(new.journal.len() >= old.journal.len(), "run {id}: the journal shrank");
         ensure!(new.tokens_used >= old.tokens_used, "run {id}: tokens came back");
         let granted = matches!(reply, Reply::Assigned(Some(a)) if a.run == id && a.epoch == new.epoch);
-        ensure!(
-            new.epoch == old.epoch + u64::from(granted),
-            "run {id}: epoch {} -> {}",
-            old.epoch,
-            new.epoch
-        );
+        ensure!(new.epoch == old.epoch + u64::from(granted), "run {id}: epoch {} -> {}", old.epoch, new.epoch);
     }
     let worker_epoch = match cmd {
         Command::Heartbeat { run, epoch, .. }
@@ -1693,18 +1627,12 @@ mod mutants {
         for (mutant, symptoms) in [
             (Mutant::NoFencing, &["is not the holder"][..]),
             (Mutant::NoDedup, &["a repeated request"]),
-            (
-                Mutant::SnapshotDropsSessions,
-                &["another answer the second time", "snapshot plus suffix differs"],
-            ),
+            (Mutant::SnapshotDropsSessions, &["another answer the second time", "snapshot plus suffix differs"]),
             (Mutant::BlindRetry, &["was let go twice"]),
         ] {
             let why = (0..500).find_map(|seed| walk(seed, with(mutant)).err());
             let why = why.unwrap_or_else(|| panic!("{mutant:?} survived"));
-            assert!(
-                symptoms.iter().any(|s| why.contains(s)),
-                "{mutant:?} was caught for another reason: {why}"
-            );
+            assert!(symptoms.iter().any(|s| why.contains(s)), "{mutant:?} was caught for another reason: {why}");
         }
     }
 
@@ -1725,8 +1653,7 @@ mod mutants {
     #[test]
     fn no_dedup_applies_a_repeat_again() {
         let mut l = Lab::new(with(Mutant::NoDedup));
-        let submit =
-            Command::Submit { key: "k".into(), agent: "a".into(), input: "".into(), token_budget: 1 };
+        let submit = Command::Submit { key: "k".into(), agent: "a".into(), input: "".into(), token_budget: 1 };
         assert_eq!(l.send(7, 1, submit.clone()), Reply::Submitted { run: 1, existing: false });
         assert_eq!(l.send(7, 1, submit), Reply::Submitted { run: 2, existing: false });
     }

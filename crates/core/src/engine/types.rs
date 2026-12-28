@@ -36,28 +36,92 @@ pub enum StepKind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
     /// `key` makes submission idempotent across clients: the same key always names the same run.
-    Submit { key: String, agent: String, input: String, token_budget: u64 },
+    Submit {
+        key: String,
+        agent: String,
+        input: String,
+        token_budget: u64,
+    },
     /// Ask for one ready run of these `agents`, or of any if the list is empty. Grants a lease for `lease_ms`.
-    Poll { worker: WorkerId, agents: Vec<String>, lease_ms: Millis },
+    Poll {
+        worker: WorkerId,
+        agents: Vec<String>,
+        lease_ms: Millis,
+    },
     /// Ask for this very run, if given only while it is still at `epoch`. See the rules in [`crate::engine`].
-    Claim { run: RunId, worker: WorkerId, epoch: Option<Epoch>, lease_ms: Millis },
-    Heartbeat { run: RunId, epoch: Epoch, lease_ms: Millis },
+    Claim {
+        run: RunId,
+        worker: WorkerId,
+        epoch: Option<Epoch>,
+        lease_ms: Millis,
+    },
+    Heartbeat {
+        run: RunId,
+        epoch: Epoch,
+        lease_ms: Millis,
+    },
     /// Record the intent to run step `seq` before touching the outside world.
-    StepBegin { run: RunId, epoch: Epoch, seq: u32, name: String, kind: StepKind, input: String },
+    StepBegin {
+        run: RunId,
+        epoch: Epoch,
+        seq: u32,
+        name: String,
+        kind: StepKind,
+        input: String,
+    },
     /// `retry_ms: Some(..)` on an `Err` asks for another attempt after that long.
-    StepEnd { run: RunId, epoch: Epoch, seq: u32, result: Result<String, String>, tokens: u64, retry_ms: Option<Millis> },
+    StepEnd {
+        run: RunId,
+        epoch: Epoch,
+        seq: u32,
+        result: Result<String, String>,
+        tokens: u64,
+        retry_ms: Option<Millis>,
+    },
     /// The worker fenced the old attempt at the service and learned what happened.
     /// `Some(result)`: it did happen. `None`: it did not and now never will, so the step may run again.
-    StepResolve { run: RunId, epoch: Epoch, seq: u32, happened: Option<Result<String, String>> },
+    StepResolve {
+        run: RunId,
+        epoch: Epoch,
+        seq: u32,
+        happened: Option<Result<String, String>>,
+    },
     /// The next three journal a wait as step `seq` and release the worker. Waiting costs nothing.
-    Sleep { run: RunId, epoch: Epoch, seq: u32, ms: Millis },
-    AwaitSignal { run: RunId, epoch: Epoch, seq: u32, name: String, timeout_ms: Option<Millis> },
+    Sleep {
+        run: RunId,
+        epoch: Epoch,
+        seq: u32,
+        ms: Millis,
+    },
+    AwaitSignal {
+        run: RunId,
+        epoch: Epoch,
+        seq: u32,
+        name: String,
+        timeout_ms: Option<Millis>,
+    },
     /// Start sub-agents as `(agent, input, token_budget)` and wait for all of them.
-    SpawnAll { run: RunId, epoch: Epoch, seq: u32, children: Vec<(String, String, u64)> },
-    Finish { run: RunId, epoch: Epoch, result: Result<String, String> },
+    SpawnAll {
+        run: RunId,
+        epoch: Epoch,
+        seq: u32,
+        children: Vec<(String, String, u64)>,
+    },
+    Finish {
+        run: RunId,
+        epoch: Epoch,
+        result: Result<String, String>,
+    },
     /// Signals are kept until awaited. The signal `budget` with a number adds that many tokens.
-    Signal { run: RunId, name: String, payload: String },
-    Cancel { run: RunId, reason: String },
+    Signal {
+        run: RunId,
+        name: String,
+        payload: String,
+    },
+    Cancel {
+        run: RunId,
+        reason: String,
+    },
     /// Proposed by the leader so leases and timers expire even when nobody calls.
     Tick,
 }
@@ -65,19 +129,29 @@ pub enum Command {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Reply {
     Ok,
-    Submitted { run: RunId, existing: bool },
+    Submitted {
+        run: RunId,
+        existing: bool,
+    },
     /// `None`: nothing to do right now.
     Assigned(Option<Box<Assignment>>),
     /// Go ahead. `key` identifies this step at the service and is the same on every attempt.
-    Proceed { attempt: u32, key: String },
+    Proceed {
+        attempt: u32,
+        key: String,
+    },
     /// Already journalled; do not run it.
     Recorded(Result<String, String>),
     /// An earlier attempt may or may not have happened. Fence and probe the service, then `StepResolve`.
-    InDoubt { key: String },
+    InDoubt {
+        key: String,
+    },
     /// The run was parked (waiting, paused or backing off); the worker should drop it and poll again.
     Parked,
     /// The lease belongs to somebody else, or the run is over. Stop immediately.
-    Fenced { current: Epoch },
+    Fenced {
+        current: Epoch,
+    },
     /// The step does not match the journal: the agent is not deterministic. The run fails with this text.
     Diverged(String),
     NotFound,
@@ -99,14 +173,28 @@ pub struct Assignment {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StepState {
     /// Intent recorded, outcome unknown. `epoch` is the attempt's lease.
-    Started { epoch: Epoch },
+    Started {
+        epoch: Epoch,
+    },
     /// An `AtMostOnce` step whose worker disappeared.
-    InDoubt { epoch: Epoch },
+    InDoubt {
+        epoch: Epoch,
+    },
     /// Failed, waiting for its next attempt.
-    Backoff { until: Millis, error: String },
-    Sleeping { until: Millis },
-    AwaitingSignal { name: String, until: Option<Millis> },
-    AwaitingChildren { runs: Vec<RunId> },
+    Backoff {
+        until: Millis,
+        error: String,
+    },
+    Sleeping {
+        until: Millis,
+    },
+    AwaitingSignal {
+        name: String,
+        until: Option<Millis>,
+    },
+    AwaitingChildren {
+        runs: Vec<RunId>,
+    },
     /// Final and immutable. A finished wait stores: sleep `Ok("")`; signal `Ok(payload)` or
     /// `Err("timeout")`; children `Ok` with a JSON array of `{"ok":..}` or `{"err":..}` in spawn order.
     Done(Result<String, String>),
@@ -129,7 +217,10 @@ pub struct StepRecord {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RunStatus {
     Ready,
-    Leased { worker: WorkerId, until: Millis },
+    Leased {
+        worker: WorkerId,
+        until: Millis,
+    },
     /// Parked on a sleep, a signal, sub-agents or a retry.
     Waiting,
     /// Token budget used up. Resumes on the signal `budget`.

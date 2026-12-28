@@ -42,9 +42,7 @@ fn check_journal(run: &Run, seq: u32, name: &str, kind: Option<StepKind>, input:
             step.kind,
             if step.name == name && step.kind == kind { " with another input" } else { "" },
         ),
-        Some(StepRecord { state: StepState::Done(result), .. }) => {
-            return Err(Reply::Recorded(result.clone()))
-        }
+        Some(StepRecord { state: StepState::Done(result), .. }) => return Err(Reply::Recorded(result.clone())),
         Some(_) => return Ok(()),
         None => match run.journal.last() {
             Some(open) if !matches!(open.state, StepState::Done(_)) => {
@@ -178,9 +176,7 @@ impl Engine {
         match happened {
             Some(result) => settle(step, result.clone(), now),
             // Due already: the holder of the lease may begin it again at once.
-            None => {
-                step.state = StepState::Backoff { until: now, error: "the attempt never happened".to_owned() }
-            }
+            None => step.state = StepState::Backoff { until: now, error: "the attempt never happened".to_owned() },
         }
         run.mailbox.remove(&answer);
         Ok(Reply::Ok)
@@ -190,11 +186,7 @@ impl Engine {
         let until = self.clock.saturating_add(ms);
         let input = ms.to_string();
         self.admit(id, epoch, seq, "sleep", None, &input)?;
-        self.wait(
-            id,
-            new_step(seq, "sleep", None, &input, StepState::Sleeping { until }, self.clock),
-            Some(until),
-        )
+        self.wait(id, new_step(seq, "sleep", None, &input, StepState::Sleeping { until }, self.clock), Some(until))
     }
 
     pub(super) fn await_signal(
@@ -305,14 +297,7 @@ impl Engine {
     }
 }
 
-fn new_step(
-    seq: u32,
-    name: &str,
-    kind: Option<StepKind>,
-    input: &str,
-    state: StepState,
-    now: Millis,
-) -> StepRecord {
+fn new_step(seq: u32, name: &str, kind: Option<StepKind>, input: &str, state: StepState, now: Millis) -> StepRecord {
     StepRecord {
         seq,
         name: name.to_owned(),

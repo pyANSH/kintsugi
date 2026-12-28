@@ -112,14 +112,7 @@ impl Cluster {
             busy: None,
         };
         let nodes = configs.iter().map(start).collect();
-        Cluster {
-            configs,
-            nodes,
-            wire: vec![],
-            lose: Box::new(|_, _, _| false),
-            ops: 0,
-            oracle: Oracle::default(),
-        }
+        Cluster { configs, nodes, wire: vec![], lose: Box::new(|_, _, _| false), ops: 0, oracle: Oracle::default() }
     }
 
     fn raft(&self, n: usize) -> &Raft {
@@ -140,8 +133,7 @@ impl Cluster {
     }
     fn on_disk(&self, n: usize, e: &Entry) -> bool {
         let disk = &self.nodes[n].disk;
-        disk.snapshot.as_ref().is_some_and(|s| s.last_index >= e.index)
-            || term_on_disk(disk, e.index) == Some(e.term)
+        disk.snapshot.as_ref().is_some_and(|s| s.last_index >= e.index) || term_on_disk(disk, e.index) == Some(e.term)
     }
 
     // Inputs.
@@ -257,8 +249,7 @@ impl Cluster {
             .iter()
             .find(|e| e.index >= raft.first_index() && raft.term_at(e.index) != Some(e.term))
             .map(|e| e.index);
-        self.oracle
-            .require(missing.is_none(), "leader completeness", || format!("leader {leader} lacks {missing:?}"));
+        self.oracle.require(missing.is_none(), "leader completeness", || format!("leader {leader} lacks {missing:?}"));
     }
 
     fn watch(&mut self, n: usize) {
@@ -275,9 +266,9 @@ impl Cluster {
                 self.require_complete(n, &decided);
                 self.oracle.decided = decided;
             }
-            Some(other) => self.oracle.require(other as usize == n, "election safety", || {
-                format!("{other} and {n} both lead term {term}")
-            }),
+            Some(other) => self
+                .oracle
+                .require(other as usize == n, "election safety", || format!("{other} and {n} both lead term {term}")),
         }
         if term >= self.oracle.progress.0 {
             let progress = self.raft(n).progress();
@@ -858,9 +849,7 @@ fn figure_8(mutants: Mutants) -> Cluster {
     c.crash(4, 0);
     // (c) Node 0 is back, wins again and spreads the old entry to a majority, but nothing of its new term.
     c.restart(0);
-    c.lose(
-        |_, _, msg| matches!(msg, Msg::Append { term, entries, .. } if entries.iter().any(|e| e.term == *term)),
-    );
+    c.lose(|_, _, msg| matches!(msg, Msg::Append { term, entries, .. } if entries.iter().any(|e| e.term == *term)));
     assert!(c.elect(0));
     c.run(4);
     let copies = (0..4).filter(|n| c.raft(*n).term_at(index) == Some(old_term)).count();
@@ -1415,10 +1404,7 @@ fn a_snapshot_that_outlasts_its_leader_still_counts() {
                 c.oracle.decided.len() == before
             });
             let ticks = ticks.count() as u32;
-            assert!(
-                ticks <= 3 * transfer + 6 * ELECTION,
-                "seed {seed}: {ticks} ticks, a copy takes {transfer}"
-            );
+            assert!(ticks <= 3 * transfer + 6 * ELECTION, "seed {seed}: {ticks} ticks, a copy takes {transfer}");
             c.assert_safe();
         }
     }
@@ -1764,8 +1750,7 @@ fn no_message_makes_a_node_panic() {
             }
             5 => Msg::AppendResp { term, ok: granted, match_index: index, hint: other, round },
             6 => {
-                let snapshot =
-                    Box::new(Snapshot { last_index: index, last_term: other, engine: Engine::default() });
+                let snapshot = Box::new(Snapshot { last_index: index, last_term: other, engine: Engine::default() });
                 Msg::InstallSnapshot { term, snapshot, round }
             }
             _ => Msg::SnapshotResp { term, match_index: index, round },

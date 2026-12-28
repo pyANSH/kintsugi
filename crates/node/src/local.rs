@@ -147,7 +147,11 @@ pub fn random() -> io::Result<u64> {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 enum Request {
-    Apply { client: ClientId, seq: u64, cmd: Command },
+    Apply {
+        client: ClientId,
+        seq: u64,
+        cmd: Command,
+    },
     Query(Query),
     OpenRuns,
     #[cfg(test)]

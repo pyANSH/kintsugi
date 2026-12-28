@@ -169,14 +169,8 @@ impl Table {
             created_at: now,
             ended_at: None,
         };
-        let slot = Slot {
-            run,
-            deadline: None,
-            ready_since: now,
-            children: Vec::new(),
-            open_children: 0,
-            abandoned: false,
-        };
+        let slot =
+            Slot { run, deadline: None, ready_since: now, children: Vec::new(), open_children: 0, abandoned: false };
         self.slots.insert(id, Arc::new(slot));
         self.wake(id, now);
         id

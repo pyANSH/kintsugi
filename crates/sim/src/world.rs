@@ -56,9 +56,7 @@ impl World {
         let clients = (1..=CLIENTS).map(|id| Client::new(id, scenario.auto_approve, &mut ctx)).collect();
         // Worker 1 can run everything, or some runs might wait for ever. An empty list means the same.
         let mut skills = |id| match agents::names() {
-            names if ctx.timing.picky && id > 1 => {
-                names.filter(|_| rng.chance(700_000)).map(str::to_owned).collect()
-            }
+            names if ctx.timing.picky && id > 1 => names.filter(|_| rng.chance(700_000)).map(str::to_owned).collect(),
             _ => vec![],
         };
         let workers = (1..=u64::from(scenario.workers)).map(|id| Worker::new(id, skills(id))).collect();

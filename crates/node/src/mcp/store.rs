@@ -78,9 +78,7 @@ impl Store {
     pub fn open(place: Place) -> Result<Store> {
         let via = match &place {
             Place::Folder(dir) => Via::Local(Local::new(dir)?),
-            Place::Cluster(home) => {
-                Via::Cluster(Box::new(Client::new(&home.load()?, &cluster::token(&home.token())?)))
-            }
+            Place::Cluster(home) => Via::Cluster(Box::new(Client::new(&home.load()?, &cluster::token(&home.token())?))),
         };
         Ok(Store { place, via })
     }
@@ -196,8 +194,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let (mut one, mut two) = (Store::try_from(&*dir).unwrap(), Store::try_from(&*dir).unwrap());
         for key in ["a", "b", "c", "d"] {
-            let submit =
-                Command::Submit { key: key.into(), agent: "a".into(), input: String::new(), token_budget: 1 };
+            let submit = Command::Submit { key: key.into(), agent: "a".into(), input: String::new(), token_budget: 1 };
             one.apply(submit).await.unwrap();
         }
         let epoch = |run: Option<Run>| run.map(|r| r.epoch);

@@ -9,8 +9,8 @@
 //!
 //! Claude Code uses the login it has. API keys are taken out of its environment, and if it still says that it would
 //! use something else than a subscription, no session begins. What it does not say, the hook sees before the first request.
-use crate::crc::crc32c;
 use crate::cluster::{self, Home};
+use crate::crc::crc32c;
 use crate::hook::{self, program, Scope, SessionFiles, JOB_WAIT, RUN_SESSION, WOULD_BILL};
 use crate::local::{ctrl_z, make_dir, private_dir, random, Closer};
 use crate::mcp::effects::{steps_done, Call};
@@ -185,7 +185,10 @@ async fn drive(args: Args, home: Option<&Home>, stage: &Stage) -> Result<ExitCod
         if let Some(resets_at) = seen.limit().filter(|_| args.wait || args.background) {
             let again = next_try(resets_at, refusals, now(), args.minute);
             say(&format!("claude: {}", seen.text));
-            say(&format!("usage limit reached, {done} steps done. Trying again in {}", in_words(again.saturating_sub(now()))));
+            say(&format!(
+                "usage limit reached, {done} steps done. Trying again in {}",
+                in_words(again.saturating_sub(now()))
+            ));
             refusals += 1;
             until(again).await;
             seen = Session::default();
@@ -628,9 +631,11 @@ impl Session {
             return Ok(());
         }
         if !files.process().exists() {
-            return Err("stopped: claude does not run the hooks that `kin run` gave it, so nothing would be journalled. \
+            return Err(
+                "stopped: claude does not run the hooks that `kin run` gave it, so nothing would be journalled. \
                         Look for --bare, --safe-mode or `disableAllHooks`"
-                .into());
+                    .into(),
+            );
         }
         self.proven = true;
         Ok(())
@@ -744,7 +749,12 @@ impl Settings {
     fn write(files: &SessionFiles, settings: &Value) -> Result<Settings> {
         let path = files.settings();
         private_dir(path.parent().ok_or("no folder")?)?;
-        File::options().create_new(true).write(true).mode(0o600).open(&path)?.write_all(settings.to_string().as_bytes())?;
+        File::options()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&path)?
+            .write_all(settings.to_string().as_bytes())?;
         Ok(Settings(path))
     }
 }
@@ -782,12 +792,23 @@ mod tests {
     #[test]
     fn a_session_is_told_what_it_may_call() {
         let options = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
-        let given = options(&["--model", "haiku", "--allowedTools", "Bash(./send *)", "Edit", "-c", "--allowed-tools=Read", "x"]);
+        let given = options(&[
+            "--model",
+            "haiku",
+            "--allowedTools",
+            "Bash(./send *)",
+            "Edit",
+            "-c",
+            "--allowed-tools=Read",
+            "x",
+        ]);
         assert_eq!(rules(&given), ["`Bash(./send *)`", "`Edit`", "`Read`"]);
         assert!(rules(&options(&["--model", "haiku", "--disallowedTools", "Bash"])).is_empty());
 
         let text = prompt("k", "Send it.", &rules(&given), None);
-        assert!(text.starts_with("Send it.\n") && text.contains("Allowed are calls that fit `Bash(./send *)` or `Edit` or"));
+        assert!(
+            text.starts_with("Send it.\n") && text.contains("Allowed are calls that fit `Bash(./send *)` or `Edit` or")
+        );
         assert!(!prompt("k", "Send it.", &[], None).contains("Allowed"));
     }
 

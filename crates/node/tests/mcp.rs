@@ -91,7 +91,11 @@ impl Session {
     /// Says that it is other work if it is asked because of another open job.
     fn open(&mut self, key: &str) -> String {
         let said = self.call("job_open", json!({ "key": key, "goal": "the goal" })).unwrap();
-        if said.starts_with("Not started yet") { self.open(key) } else { said }
+        if said.starts_with("Not started yet") {
+            self.open(key)
+        } else {
+            said
+        }
     }
 
     /// Without a goal, which means the job that is there.
@@ -252,10 +256,16 @@ fn the_end_of_a_step_begins_the_next() {
     let mut end = |step: u32, ok: bool, next: Value| {
         s.call("step_end", json!({ "job": "1.1", "step": step, "ok": ok, "result": "r", "next": next }))
     };
-    assert_eq!(end(0, true, json!({ "name": "b", "input": "x" })).unwrap(), "Recorded. `b`: Go: step 1. It is begun, so no step_begin.");
+    assert_eq!(
+        end(0, true, json!({ "name": "b", "input": "x" })).unwrap(),
+        "Recorded. `b`: Go: step 1. It is begun, so no step_begin."
+    );
     let retry = json!({ "name": "b", "kind": "once", "input": "x" });
     assert_eq!(end(1, false, retry).unwrap(), "Recorded as failed. `b`: Go: step 2. It is begun, so no step_begin.");
-    has(end(2, true, json!({ "name": "a", "input": "" })).unwrap(), &["Recorded. `a`: Already done, step 0", "Result: r"]);
+    has(
+        end(2, true, json!({ "name": "a", "input": "" })).unwrap(),
+        &["Recorded. `a`: Already done, step 0", "Result: r"],
+    );
     // Whatever is wrong with the next step, the end of this one counts.
     has(end(2, true, json!({ "name": "" })).unwrap(), &["Recorded. But ``", "was not begun", "one line"]);
     // And without an end there is no beginning.
@@ -271,12 +281,15 @@ fn a_new_job_names_the_open_ones() {
     let mut s = Session::start(&dir.0);
     let mut open = |key: &str| s.call("job_open", json!({ "key": key, "goal": format!("goal of {key}") })).unwrap();
     assert_eq!(open("billing-move"), "Job 1.1 started.");
-    has(open("move-billing"), &[
-        "Job 2.1 started.",
-        "also open",
-        "`billing-move`: open in this session, 0 steps done, 0 planned left. goal of billing-move",
-        "ok: false",
-    ]);
+    has(
+        open("move-billing"),
+        &[
+            "Job 2.1 started.",
+            "also open",
+            "`billing-move`: open in this session, 0 steps done, 0 planned left. goal of billing-move",
+            "ok: false",
+        ],
+    );
     assert!(!open("move-billing").contains("also open"));
 }
 
@@ -293,11 +306,14 @@ fn a_session_is_asked_before_it_starts_a_second_job_in_a_folder() {
 
     let mut second = Session::start(&dir.0);
     let new = |key: &str| json!({ "key": key, "goal": "Move all bills" });
-    has(second.call("job_open", new("move-billing")).unwrap(), &[
-        "Not started yet",
-        "`billing-move`: in use less than a minute ago, 1 steps done, 1 planned left. Move the bills",
-        "job_open with that key",
-    ]);
+    has(
+        second.call("job_open", new("move-billing")).unwrap(),
+        &[
+            "Not started yet",
+            "`billing-move`: in use less than a minute ago, 1 steps done, 1 planned left. Move the bills",
+            "job_open with that key",
+        ],
+    );
     assert!(!second.call("jobs", json!({})).unwrap().contains("move-billing"));
     // It says that this is other work, and that is all that it is asked.
     assert_eq!(second.call("job_open", new("move-billing")).unwrap(), "Job 2.1 started.");
@@ -777,7 +793,8 @@ fn hooks_journal_a_session_and_tell_the_next_what_happened() {
     assert_eq!(first.send("PreToolUse", refused.clone()), Value::Null);
     refused["tool_response"] = "Permission denied".into();
     assert_eq!(first.send("PostToolBatch", json!({ "tool_calls": [refused] })), Value::Null);
-    let write = json!({ "tool_name": "Write", "tool_use_id": "t5", "tool_input": { "file_path": "/f", "content": "x" } });
+    let write =
+        json!({ "tool_name": "Write", "tool_use_id": "t5", "tool_input": { "file_path": "/f", "content": "x" } });
     first.send("PreToolUse", write.clone());
     first.send("PostToolUse", write.clone());
     assert_eq!(first.before("t6", "send e"), Value::Null);
@@ -785,16 +802,19 @@ fn hooks_journal_a_session_and_tell_the_next_what_happened() {
 
     let second = Hooks { dir: &dir.0, id: "s2", options: &[] };
     let recap = context(&second.send("SessionStart", json!({ "source": "startup" })));
-    has(&recap, &[
-        "job `k`",
-        "Goal: send the letters",
-        "\necho a >> log  # call t1\nsend b  # call t2: sent, id 7\n",
-        "send c  # call t3: FAILED: Exit code 1",
-        "send d  # call t4: FAILED: did not finish: Permission denied",
-        "\nWrite /f\n",
-        "IN DOUBT",
-        "\nsend e  # call t6 (begun 1 min ago)",
-    ]);
+    has(
+        &recap,
+        &[
+            "job `k`",
+            "Goal: send the letters",
+            "\necho a >> log  # call t1\nsend b  # call t2: sent, id 7\n",
+            "send c  # call t3: FAILED: Exit code 1",
+            "send d  # call t4: FAILED: did not finish: Permission denied",
+            "\nWrite /f\n",
+            "IN DOUBT",
+            "\nsend e  # call t6 (begun 1 min ago)",
+        ],
+    );
 
     // What may be a blind repetition is asked about, once.
     has(denied(&second.before("u1", "send b"), false), &["succeeded already", "sent, id 7", "a second time"]);
@@ -816,7 +836,10 @@ fn hooks_journal_a_session_and_tell_the_next_what_happened() {
     has(denied(&first.before("t7", "send g"), true), &["taken over"]);
 
     let recap = context(&second.send("SessionStart", json!({ "source": "compact" })));
-    has(&recap, &["send b  # call u2 (x2): sent, id 8", "send e  # call u5 (x2): sent, id 10", "send c  # call u6: sent"]);
+    has(
+        &recap,
+        &["send b  # call u2 (x2): sent, id 8", "send e  # call u5 (x2): sent, id 10", "send c  # call u6: sent"],
+    );
     assert!(!recap.contains("IN DOUBT") && !recap.contains("send g"), "{recap}");
 
     // The same journal through the other door.
@@ -855,7 +878,10 @@ fn a_repetition_in_other_words_is_held_back_too() {
     // It was asked once, and it has decided.
     second.run("u2", chain, "");
     let why = held("u3", "for n in 1 2 3 4; do ./append line-$n; done");
-    has(&why, &["Finished: `./append line-1`, `./append line-2`, `./append line-3`. That", "In doubt: `./append line-4`."]);
+    has(
+        &why,
+        &["Finished: `./append line-1`, `./append line-2`, `./append line-3`. That", "In doubt: `./append line-4`."],
+    );
     second.run("u4", "for n in 5 6; do ./append line-$n; done", "");
     has(held("u5", "cd sub; ./tag v1"), &["In doubt: `./tag v1`"]);
     // The loop may have had this one, and nobody can tell. But that is worth one question only.
@@ -990,7 +1016,9 @@ fn subagents_side_by_side_lose_nothing() {
     runtime.block_on(async {
         let mut store = Local::new(&dir.0).unwrap();
         assert_eq!(store.open_runs().await.unwrap(), []);
-        assert!(matches!(store.run(1).await.unwrap().unwrap().status, RunStatus::Done(Ok(text)) if text == "All sent."));
+        assert!(
+            matches!(store.run(1).await.unwrap().unwrap().status, RunStatus::Done(Ok(text)) if text == "All sent.")
+        );
     });
     has(next.before("m1", "send more")["systemMessage"].as_str().unwrap(), &["is closed"]);
     assert_eq!(next.before("m2", "send more"), Value::Null);
@@ -1180,11 +1208,15 @@ fn the_companion_of_a_session_keeps_its_job_and_waits() {
     assert_eq!(companion.request("tools/call", json!({ "name": "job_open" }))["error"]["code"], -32602);
 
     // The model forgot to say whether it is done. It is asked once.
-    let stop = |active: bool| hooks.send("Stop", json!({ "last_assistant_message": "Hm.", "stop_hook_active": active }));
+    let stop =
+        |active: bool| hooks.send("Stop", json!({ "last_assistant_message": "Hm.", "stop_hook_active": active }));
     assert_eq!(stop(false)["decision"], "block");
     assert_eq!(stop(true), Value::Null);
 
-    has(companion.call("job_wait", json!({ "for": "approval" })).unwrap(), &["Waiting for a person", "1 approve:1 yes", "call job_wait again"]);
+    has(
+        companion.call("job_wait", json!({ "for": "approval" })).unwrap(),
+        &["Waiting for a person", "1 approve:1 yes", "call job_wait again"],
+    );
     has(denied(&hooks.before("t1", "send a"), true), &["Waiting for a person"]);
     assert_eq!(stop(false), Value::Null, "a job that waits may stop");
     let answer = Command::new(KIN).args(["signal", "--data"]).arg(&dir.0).args(["1", "approve:1", "yes"]).output();
@@ -1203,7 +1235,10 @@ fn the_tools_write_to_the_job_of_the_hooks_next_to_them() {
     let mut tools = Session::start(&dir.0);
     let open = |key: &str| {
         let input = json!({ "key": key, "goal": "send all" });
-        hooks.send("PreToolUse", json!({ "tool_name": "mcp__kintsugi__job_open", "tool_use_id": "o", "tool_input": input }))
+        hooks.send(
+            "PreToolUse",
+            json!({ "tool_name": "mcp__kintsugi__job_open", "tool_use_id": "o", "tool_input": input }),
+        )
     };
     hooks.prompt("send all");
     // Whether or not there is a job yet, it must not be taken from this very session.
@@ -1244,7 +1279,10 @@ fn a_question_is_no_job_and_what_comes_after_the_end_is_not_dropped_in_silence()
     stop("Sent.\nJOB DONE");
     // Somebody else asks whether the job is done, and so it is.
     has(Session::start(&dir.0).resume("k"), &["is closed. Result: Sent."]);
-    has(hooks.before("t3", "send c")["systemMessage"].as_str().unwrap(), &["`k` is closed", "not journalled", "another key"]);
+    has(
+        hooks.before("t3", "send c")["systemMessage"].as_str().unwrap(),
+        &["`k` is closed", "not journalled", "another key"],
+    );
     hooks.after("t3", "send c", "");
     hooks.run("t4", "send d", "");
     // The next session learns it from the start.
@@ -1264,7 +1302,10 @@ fn the_work_after_a_question_is_journalled_and_told() {
     first.run("t1", "awk '$2 == 1' customers.csv", "1001 1002 1003");
     first.send("Stop", json!({ "last_assistant_message": "1001, 1002 and 1003.\nJOB DONE" }));
     // `claude --continue` has the same id.
-    has(context(&first.send("SessionStart", json!({ "source": "resume" }))), &["Goal: Which customers are active?", "awk"]);
+    has(
+        context(&first.send("SessionStart", json!({ "source": "resume" }))),
+        &["Goal: Which customers are active?", "awk"],
+    );
     first.prompt("Move them to the new API, but not 1003.");
     first.prompt("One at a time.");
     first.run("t2", "./move 1001", "moved");
@@ -1331,9 +1372,7 @@ fn a_recap_remembers_successes_before_a_failure_or_a_doubt() {
     assert_eq!(first.send("PreToolUse", loose), Value::Null);
     first.after("t6", "./send", "sent");
     // But the description of a ticket is not the way to run a tool.
-    let ticket = |id: &str, text: &str| {
-        json!({ "tool_name": "mcp__desk__ticket", "tool_use_id": id, "tool_input": { "description": text }, "tool_response": "ok" })
-    };
+    let ticket = |id: &str, text: &str| json!({ "tool_name": "mcp__desk__ticket", "tool_use_id": id, "tool_input": { "description": text }, "tool_response": "ok" });
     for (id, text) in [("t7", "broken"), ("t8", "lost")] {
         first.send("PreToolUse", ticket(id, text));
         first.send("PostToolUse", ticket(id, text));
@@ -1341,13 +1380,19 @@ fn a_recap_remembers_successes_before_a_failure_or_a_doubt() {
 
     let second = Hooks { id: "s2", ..first };
     let recap = context(&second.send("SessionStart", json!({ "source": "startup" })));
-    has(&recap, &[
-        "\n./pay 100  # call t2: FAILED: Exit code 1; it succeeded before that: paid, id 7\n",
-        "\n./tick  # call t5 (begun 1 min ago; it succeeded before that (x2): two)\n",
-        r#"mcp__desk__ticket {"description":"broken"}: ok"#,
-        r#"mcp__desk__ticket {"description":"lost"}: ok"#,
-    ]);
-    has(denied(&second.before("u1", "./tick"), false), &["was under way", "Another time it did succeed. Its result was: two"]);
+    has(
+        &recap,
+        &[
+            "\n./pay 100  # call t2: FAILED: Exit code 1; it succeeded before that: paid, id 7\n",
+            "\n./tick  # call t5 (begun 1 min ago; it succeeded before that (x2): two)\n",
+            r#"mcp__desk__ticket {"description":"broken"}: ok"#,
+            r#"mcp__desk__ticket {"description":"lost"}: ok"#,
+        ],
+    );
+    has(
+        denied(&second.before("u1", "./tick"), false),
+        &["was under way", "Another time it did succeed. Its result was: two"],
+    );
     second.send("PostToolBatch", json!({ "tool_calls": [call("u1", "./tick")] }));
     has(denied(&second.before("u2", "./send"), false), &["succeeded already", "sent"]);
 }
@@ -1366,7 +1411,10 @@ fn a_command_that_went_on_in_the_background_is_in_doubt() {
 
     let second = Hooks { id: "s2", ..first };
     let recap = context(&second.send("SessionStart", json!({ "source": "startup" })));
-    has(&recap, &["\n./announce  # call t2\nIN DOUBT", "\n./migrate orders  # call t1 (begun 1 min ago in the background)"]);
+    has(
+        &recap,
+        &["\n./announce  # call t2\nIN DOUBT", "\n./migrate orders  # call t1 (begun 1 min ago in the background)"],
+    );
     has(denied(&second.before("u1", "./migrate orders"), false), &["went on in the background", "Look first"]);
 }
 
@@ -1379,7 +1427,8 @@ fn chosen_tools_replace_the_list() {
     has(settings["hooks"]["PreToolUse"][0]["hooks"][0]["args"].to_string(), &[r#""--tools=Bash|WebFetch|Agent""#]);
     hooks.prompt("look around");
     for (id, tool) in [("t1", "WebFetch"), ("t2", "Agent")] {
-        let call = json!({ "tool_name": tool, "tool_use_id": id, "tool_input": { "prompt": tool }, "tool_response": "seen" });
+        let call =
+            json!({ "tool_name": tool, "tool_use_id": id, "tool_input": { "prompt": tool }, "tool_response": "seen" });
         assert_eq!(hooks.send("PreToolUse", call.clone()), Value::Null);
         assert_eq!(hooks.send("PostToolUse", call), Value::Null);
     }
@@ -1398,7 +1447,10 @@ fn a_wait_does_not_stumble_over_an_action_without_an_end() {
     assert_eq!(hooks.before("t1", "send a"), Value::Null);
     hooks.run("t2", "send b", "");
     let mut tools = Session::start(&dir.0);
-    has(tools.call("job_wait", json!({ "job": "1.1", "for": "approval" })).unwrap(), &["Waiting for a person", "approve:1 yes"]);
+    has(
+        tools.call("job_wait", json!({ "job": "1.1", "for": "approval" })).unwrap(),
+        &["Waiting for a person", "approve:1 yes"],
+    );
     has(tools.resume("k"), &["IN DOUBT", "send a", "Waiting for a person"]);
 }
 
@@ -1498,7 +1550,13 @@ case "$said" in *'"continue":false'*)
     fs::write(&fake, text).unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
     let mut kin = Command::new(KIN);
-    kin.arg("run").args(if options.contains(&"--key") { &[][..] } else { &["--key", "k"] }).arg("--data").arg(data).arg("--claude").arg(&fake).args(options);
+    kin.arg("run")
+        .args(if options.contains(&"--key") { &[][..] } else { &["--key", "k"] })
+        .arg("--data")
+        .arg(data)
+        .arg("--claude")
+        .arg(&fake)
+        .args(options);
     kin.env("ANTHROPIC_API_KEY", "sk-forgotten").env("TMPDIR", dir).env_remove("XDG_RUNTIME_DIR");
     kin
 }
@@ -1520,14 +1578,10 @@ fn kin_run_starts_again_until_the_job_is_closed() {
     assert!(out.status.success(), "{said}");
     has(&said, &["Restart 1 of 1", "job closed"]);
     assert_eq!(out.stdout, b"all good\n");
-    has(fs::read_to_string(dir.0.join("prompt")).unwrap(), &[
-        "the goal\n",
-        "job `k`",
-        "JOB DONE",
-        "An earlier session",
-        "\nsend a\nIN DOUBT",
-        "\nsend b (begun",
-    ]);
+    has(
+        fs::read_to_string(dir.0.join("prompt")).unwrap(),
+        &["the goal\n", "job `k`", "JOB DONE", "An earlier session", "\nsend a\nIN DOUBT", "\nsend b (begun"],
+    );
     let args = fs::read_to_string(dir.0.join("args")).unwrap();
     has(&args, &["-p", "--model haiku", "\"mcp\"", "--session-id", "[]"]);
     has(fs::read_to_string(dir.0.join("settings")).unwrap(), &["PostToolBatch"]);
@@ -1617,7 +1671,8 @@ fn kin_run_knows_a_goal_that_the_tools_wrote_down() {
     let mut chat = Session::start(&dir.0);
     for (key, goal) in [("newline", "Do x\n".to_owned()), ("long", "x".repeat(8100)), ("longest", "é".repeat(4096))] {
         chat.call("job_open", json!({ "key": key, "goal": goal })).unwrap();
-        let mut kin = kin_run_command(&dir.0, &["--take", "--key", key], r#"hook Stop '"last_assistant_message":"JOB DONE"'"#);
+        let mut kin =
+            kin_run_command(&dir.0, &["--take", "--key", key], r#"hook Stop '"last_assistant_message":"JOB DONE"'"#);
         let out = kin.args(["--", &goal]).output().unwrap();
         assert!(out.status.success(), "{key}: {}", String::from_utf8_lossy(&out.stderr));
     }
@@ -1936,7 +1991,11 @@ fn a_new_kin_in_the_place_of_the_old_one_does_not_end_kin_run() {
     // This writes the stand-in.
     drop(kin_run_command(&dir.0, &[], script));
     let mut run = Command::new(&kin);
-    run.args(["run", "--key", "k", "--data"]).arg(&dir.0).arg("--claude").arg(dir.0.join("claude.sh")).args(["--", "g"]);
+    run.args(["run", "--key", "k", "--data"])
+        .arg(&dir.0)
+        .arg("--claude")
+        .arg(dir.0.join("claude.sh"))
+        .args(["--", "g"]);
     run.env("TMPDIR", &dir.0).env_remove("XDG_RUNTIME_DIR");
     assert!(run.output().unwrap().status.success());
     let given = ["settings", "args"].map(|name| fs::read_to_string(dir.0.join(name)).unwrap()).concat();
@@ -1966,7 +2025,11 @@ fn kin_run_does_not_give_the_result_of_other_work() {
     let done = r#"echo x >> "$DIR/calls"; hook Stop '"last_assistant_message":"Fixed A.\nJOB DONE"'"#;
     let run = |folder: &Path, goal: &str| {
         let out = kin_run_command(&dir.0, &[], done).args(["--", goal]).current_dir(folder).output().unwrap();
-        (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
     };
     let first = run(&a, "Fix the tests");
     assert_eq!((first.0, first.1.as_str()), (Some(0), "Fixed A.\n"));
@@ -2029,7 +2092,10 @@ fn kin_run_ends_when_only_a_person_can_help() {
         printf '%s\n' '{"type":"result","is_error":false,"result":"No.\nJOB BLOCKED: ./move is not allowed"}'"#;
     let out = kin_run(&dir.0, blocked);
     assert_eq!(out.status.code(), Some(1));
-    has(String::from_utf8_lossy(&out.stderr), &["without you: ./move is not allowed", "--allowedTools", "The job stays open"]);
+    has(
+        String::from_utf8_lossy(&out.stderr),
+        &["without you: ./move is not allowed", "--allowedTools", "The job stays open"],
+    );
     assert_eq!(fs::read_to_string(dir.0.join("said")).unwrap(), "", "it is not asked whether it is done");
     assert_eq!(fs::read_to_string(dir.0.join("calls")).unwrap(), "x\n");
     assert!(kin_run(&dir.0, r#"hook Stop '"last_assistant_message":"JOB DONE"'"#).status.success());
@@ -2071,7 +2137,13 @@ fn what_kin_run_leaves_behind_is_for_its_owner_alone() {
         let session: u32 = fs::read_to_string(dir.0.join("ready")).unwrap().trim().parse().unwrap();
         if name == "KILL" {
             // The next session of anybody cleans up, but only once this one has ended.
-            let done = || assert!(kin_run_at(&dir.0, &data, &["--key", "next"], done).args(["--", "g"]).status().unwrap().success());
+            let done = || {
+                assert!(kin_run_at(&dir.0, &data, &["--key", "next"], done)
+                    .args(["--", "g"])
+                    .status()
+                    .unwrap()
+                    .success())
+            };
             assert_eq!(left(), 1);
             signal(session, "-KILL");
             until("the end of the session", || !Path::new(&format!("/proc/{session}")).exists());

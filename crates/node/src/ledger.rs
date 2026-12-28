@@ -327,7 +327,11 @@ impl Ledger {
     }
 
     fn usable(&self) -> Result<(), Refusal> {
-        if self.broken.is_some() { Err(Refusal::Broken) } else { Ok(()) }
+        if self.broken.is_some() {
+            Err(Refusal::Broken)
+        } else {
+            Ok(())
+        }
     }
 
     /// Durable first, visible second. Returns the number of the line.
@@ -352,7 +356,11 @@ fn print(line: &Line) -> String {
 fn parse(text: &[u8]) -> Option<Line> {
     let (crc, json) = text.split_at_checked(9)?;
     let intact = crc == format!("{:08x} ", crc32c(0, json)).as_bytes();
-    if intact { serde_json::from_slice(json).ok() } else { None }
+    if intact {
+        serde_json::from_slice(json).ok()
+    } else {
+        None
+    }
 }
 
 struct Desk {

@@ -135,7 +135,11 @@ fn number() -> Result<Number> {
 }
 
 fn verify(proof: Seal, expected: Seal) -> Result<()> {
-    if same(&proof, &expected) { Ok(()) } else { Err(invalid("a peer that does not know the token of the cluster")) }
+    if same(&proof, &expected) {
+        Ok(())
+    } else {
+        Err(invalid("a peer that does not know the token of the cluster"))
+    }
 }
 
 async fn read_hello<T: DeserializeOwned>(s: &mut (impl AsyncRead + Unpin)) -> Result<T> {
@@ -195,10 +199,9 @@ mod tests {
     async fn hello_admits_the_right_peer_only() {
         async fn meet(dialled: (Me, NodeId), accepting: Me) -> (Result<()>, Result<NodeId>) {
             let (mut a, mut b) = duplex(256);
-            tokio::join!(
-                async move { dial(&mut a, &dialled.0, dialled.1).await },
-                async move { accept(&mut b, &accepting).await }
-            )
+            tokio::join!(async move { dial(&mut a, &dialled.0, dialled.1).await }, async move {
+                accept(&mut b, &accepting).await
+            })
         }
         let node = |cluster, token: &str, id| Me { cluster, token: token.into(), id };
         let (dialled, accepted) = meet((node(7, "t", 1), 2), node(7, "t", 2)).await;

@@ -471,13 +471,16 @@ fn hold_back<'a>(call: &Call, by: &str, runs: impl Iterator<Item = &'a Run>) -> 
         match &step.state {
             StepState::Done(Ok(result)) => finished = Some(result),
             StepState::Done(Err(why)) if why == BACKGROUND => {
-                unknown = Some("went on in the background in an earlier session of this job, and how it ended is not recorded");
+                unknown = Some(
+                    "went on in the background in an earlier session of this job, and how it ended is not recorded",
+                );
             }
             StepState::Done(result) if !is_unknown(result) => {}
             _ => unknown = Some("was under way when an earlier session of this job died"),
         }
     }
-    let result = |result: &String| if result.is_empty() { String::new() } else { format!(" Its result was: {result}\n") };
+    let result =
+        |result: &String| if result.is_empty() { String::new() } else { format!(" Its result was: {result}\n") };
     if let Some(what) = unknown {
         let before = finished.map(|r| format!(" Another time it did succeed.{}", result(r))).unwrap_or_default();
         return Some(format!(
@@ -535,7 +538,8 @@ fn in_other_words(call: &Call, by: &str, steps: &[(&StepRecord, Effect)]) -> Opt
         }
     }
     let list = |wanted: bool| {
-        let texts: Vec<&str> = found.iter().filter(|(_, is_done, _)| *is_done == wanted).map(|(.., text)| &**text).collect();
+        let texts: Vec<&str> =
+            found.iter().filter(|(_, is_done, _)| *is_done == wanted).map(|(.., text)| &**text).collect();
         let more = texts.len().saturating_sub(10);
         let more = if more > 0 { format!(" and {more} more") } else { String::new() };
         (!texts.is_empty()).then(|| texts.into_iter().take(10).collect::<Vec<_>>().join(", ") + &more)
@@ -581,11 +585,7 @@ pub fn ends_of(text: &str, max: usize) -> String {
         return text.to_owned();
     }
     let half = max / 2;
-    format!(
-        "{} ... {}",
-        &text[..text.floor_char_boundary(half)],
-        &text[text.ceil_char_boundary(text.len() - half)..]
-    )
+    format!("{} ... {}", &text[..text.floor_char_boundary(half)], &text[text.ceil_char_boundary(text.len() - half)..])
 }
 
 /// What happened in a job, one line per action, oldest first and equal ones once. Not much more than `max` bytes, at
@@ -630,12 +630,11 @@ pub(super) fn history(
             (Some(e), _) if !step.name.starts_with("mcp__") => {
                 (format!("{} {}", step.name, e.what), (step.name.as_str(), e.what.clone(), 0))
             }
-            (Some(e), _) => {
-                (format!("{} {}", step.name, e.what), (step.name.as_str(), e.what.clone(), e.crc))
-            }
+            (Some(e), _) => (format!("{} {}", step.name, e.what), (step.name.as_str(), e.what.clone(), e.crc)),
             (None, Some(_)) => (format!("{} (wait)", step.seq), ("", String::new(), step.seq)),
             (None, None) => {
-                let input = if *result == Err(UNKNOWN.to_owned()) { format!(": {}", step.input) } else { String::new() };
+                let input =
+                    if *result == Err(UNKNOWN.to_owned()) { format!(": {}", step.input) } else { String::new() };
                 (format!("{} {}{input}", step.seq, step.name), (step.name.as_str(), String::new(), 0))
             }
         };
@@ -658,8 +657,7 @@ pub(super) fn history(
         lines.push(Line { text, result, at: step.started_at, count, succeeded, doubtful, outdated: false });
     }
     lines.retain(|line| !line.outdated);
-    let (doubtful, finished): (Vec<Line>, Vec<Line>) =
-        lines.into_iter().partition(|line| is_unknown(&line.result));
+    let (doubtful, finished): (Vec<Line>, Vec<Line>) = lines.into_iter().partition(|line| is_unknown(&line.result));
 
     // A line shows how the last call ended. If that was no success, an earlier one must not be forgotten over it.
     let before = |line: &Line, each: usize| {

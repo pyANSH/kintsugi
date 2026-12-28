@@ -40,13 +40,7 @@ impl Engine {
         }
     }
 
-    pub(super) fn claim(
-        &mut self,
-        id: RunId,
-        worker: WorkerId,
-        epoch: Option<Epoch>,
-        lease_ms: Millis,
-    ) -> Outcome {
+    pub(super) fn claim(&mut self, id: RunId, worker: WorkerId, epoch: Option<Epoch>, lease_ms: Millis) -> Outcome {
         let run = self.table.get(id).ok_or(Reply::NotFound)?;
         let fenced = Reply::Fenced { current: run.epoch };
         if epoch.is_some_and(|epoch| epoch != run.epoch) {
@@ -182,8 +176,7 @@ impl Engine {
         let Some(run) = self.table.get_mut(id) else {
             return;
         };
-        if let Some(step) = run.journal.last_mut().filter(|s| s.kind == Some(StepKind::AtMostOnce) && !blind)
-        {
+        if let Some(step) = run.journal.last_mut().filter(|s| s.kind == Some(StepKind::AtMostOnce) && !blind) {
             if let StepState::Started { epoch } = step.state {
                 step.state = StepState::InDoubt { epoch };
             }

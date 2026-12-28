@@ -138,7 +138,11 @@ impl Door {
             seen.pop_first();
         }
         let is_new = seen.insert((shown.time, shown.seal));
-        if is_new { Ok(()) } else { Err("this very request was here before".into()) }
+        if is_new {
+            Ok(())
+        } else {
+            Err("this very request was here before".into())
+        }
     }
 
     /// Seals the answer. A stream has no end that we could wait for, so it goes out as it is.
@@ -217,7 +221,11 @@ impl Caller {
         let request = request.header(AUTHORIZATION, format!("Proof {stamp}.{}", hex(&seal)));
         let lost = |e: reqwest::Error| {
             let why = reason(&e);
-            if e.is_connect() { Silence::Unreachable(why) } else { Silence::Lost(why) }
+            if e.is_connect() {
+                Silence::Unreachable(why)
+            } else {
+                Silence::Lost(why)
+            }
         };
         let answer = request.header(CONTENT_TYPE, "application/json").body(body).send().await.map_err(lost)?;
         let (status, headers) = (answer.status(), answer.headers().clone());

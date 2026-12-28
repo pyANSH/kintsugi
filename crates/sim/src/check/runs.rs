@@ -476,7 +476,11 @@ fn answer_about(seq: u32, attempt: u32) -> String {
 /// The name under which a run keeps a signal. An answer that does not say which attempt it is about means the first.
 fn kept_as(signal: &str) -> String {
     let short = signal.strip_prefix("resolve:").is_some_and(|seq| seq.parse::<u32>().is_ok());
-    if short { format!("{signal}:1") } else { signal.to_owned() }
+    if short {
+        format!("{signal}:1")
+    } else {
+        signal.to_owned()
+    }
 }
 
 fn step_of(cmd: &Command) -> Option<u32> {

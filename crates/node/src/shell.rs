@@ -6,6 +6,7 @@
 use std::mem::take;
 
 /// Commands that may run any number of times, so they are neither journalled nor held back.
+#[rustfmt::skip]
 const HARMLESS: [&str; 63] = [
     "basename", "cat", "cd", "cmp", "cut", "date", "df", "diff", "dirname", "du", "echo", "egrep", "false", "fgrep",
     "file", "grep", "head", "jq", "ls", "md5sum", "printf", "ps", "pwd", "readlink", "realpath", "rg", "sha256sum",
@@ -18,6 +19,7 @@ const HARMLESS: [&str; 63] = [
 /// Options that make a command from the list above write a file, change something or start another program: single
 /// letters, the letters whose argument may follow at once, and the beginnings of words. `uniq` does it without an option,
 /// since its second file is the output, and `date` with a time.
+#[rustfmt::skip]
 const HARMFUL: [(&str, &str, &str, &[&str]); 10] = [
     ("git", "", "", &["--ou", "--ext-", "--textc"]),
     ("tree", "oR", "", &["--output"]),
@@ -108,12 +110,14 @@ const GAP: &str = "\u{1}";
 const MAX_DEPTH: usize = 8;
 const MAX_SCRIPT: usize = 100_000;
 /// Words before a command that do not make it another one, and how many go with them.
+#[rustfmt::skip]
 const BEFORE: [(&str, usize); 20] = [
     ("if", 1), ("then", 1), ("elif", 1), ("else", 1), ("fi", 1), ("while", 1), ("until", 1), ("do", 1), ("done", 1),
     ("esac", 1), ("!", 1), ("{", 1), ("}", 1), ("time", 1), ("env", 1), ("exec", 1), ("command", 1), ("nohup", 1),
     ("sudo", 1), ("timeout", 2),
 ];
 /// Not commands, or without an effect outside the shell.
+#[rustfmt::skip]
 const INSIDE: [&str; 18] = [
     "for", "select", "case", "function", ":", "[[", "break", "continue", "declare", "exit", "export", "local", "read",
     "return", "set", "shift", "unset", "wait",
@@ -438,7 +442,8 @@ impl<'a> Reader<'a> {
             text: text.to_owned(),
             what: what.join(GAP),
             outputs: outputs.join(GAP),
-            is_harmless: is_harmless(&plain, self.repeatable) || PREPARING.iter().any(|known| begins_with(&plain, known)),
+            is_harmless: is_harmless(&plain, self.repeatable)
+                || PREPARING.iter().any(|known| begins_with(&plain, known)),
         });
     }
 }
@@ -448,9 +453,9 @@ fn without_beginning(words: &[String]) -> Option<&[String]> {
     let mut words = words;
     loop {
         let first = words.first()?;
-        let is_assignment = first.split_once('=').is_some_and(|(name, _)| {
-            !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        });
+        let is_assignment = first
+            .split_once('=')
+            .is_some_and(|(name, _)| !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
         let is_script = SHELLS.contains(&first.as_str()) && words.get(1).is_some_and(|word| !word.starts_with('-'));
         let known = BEFORE.iter().find(|(word, _)| word == first).map(|(_, count)| *count);
         match known.or((is_assignment || is_script).then_some(1)) {
@@ -555,18 +560,15 @@ mod tests {
         assert_eq!(texts("for n in 1 2; do ./send $n || exit 1; done"), ["do ./send $n"]);
         assert_eq!(texts("(cd a; make install) 2>&1"), ["cd a", "make install"]);
         // The inner ones come first, as they do in the shell.
-        assert_eq!(texts("echo \"$(./send \"$(./next)\")\" `./last`"), [
-            "./next",
-            "./send \"$(./next)\"",
-            "./last",
-            "echo \"$(./send \"$(./next)\")\" `./last`",
-        ]);
+        assert_eq!(
+            texts("echo \"$(./send \"$(./next)\")\" `./last`"),
+            ["./next", "./send \"$(./next)\"", "./last", "echo \"$(./send \"$(./next)\")\" `./last`"]
+        );
         // What stands in a text is no command.
-        assert_eq!(texts("cat <<'E' >x; ./send 1\n./send 2 $(\nE\n./send 3 # ./send 4\n"), [
-            "cat <<'E' >x",
-            "./send 1",
-            "./send 3 # ./send 4",
-        ]);
+        assert_eq!(
+            texts("cat <<'E' >x; ./send 1\n./send 2 $(\nE\n./send 3 # ./send 4\n"),
+            ["cat <<'E' >x", "./send 1", "./send 3 # ./send 4"]
+        );
         assert_eq!(texts("# nothing\nA=1; : \"$x\"; [[ -f a ]] && $program x; ((n++)); m=$((m + 1))"), [""; 0]);
         assert_eq!(texts("for ((i=0; i<3; i++)); do ./send $i; done"), ["do ./send $i"]);
     }
@@ -639,8 +641,12 @@ mod tests {
     /// A model can write anything, and a hook that dies takes the journal of the session with it.
     #[test]
     fn any_text_can_be_read() {
-        let pieces = ["$(", ")", "(", "`", "'", "\"", "\\", "<<E", "E", "\n", "${", "}", "$((", "))", "<(", ">", "&", "|", ";", " "];
-        let pieces: Vec<&str> = pieces.into_iter().chain(["$x", "ü", "#", "2>&1", "bash -c ", "do ", "a=", "x/", "-", "\0"]).collect();
+        let pieces = [
+            "$(", ")", "(", "`", "'", "\"", "\\", "<<E", "E", "\n", "${", "}", "$((", "))", "<(", ">", "&", "|", ";",
+            " ",
+        ];
+        let pieces: Vec<&str> =
+            pieces.into_iter().chain(["$x", "ü", "#", "2>&1", "bash -c ", "do ", "a=", "x/", "-", "\0"]).collect();
         let mut random = 1_u64;
         for _ in 0..50_000 {
             let mut script = String::new();

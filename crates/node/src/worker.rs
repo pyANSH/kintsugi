@@ -215,7 +215,9 @@ impl Worker {
                 Reply::Proceed { attempt, key } => (call.attempt, call.key) = (attempt, key),
                 Reply::InDoubt { key } => {
                     let Some(happened) = self.pulse.keep(lease, self.lease_ms, self.world.fence(key, epoch)).await
-                    else { return Ok(None) };
+                    else {
+                        return Ok(None);
+                    };
                     match self.client.call(Command::StepResolve { run, epoch, seq, happened }).await? {
                         Reply::Ok => continue, // journalled if it happened, free to run if it did not
                         _ => return Ok(None),

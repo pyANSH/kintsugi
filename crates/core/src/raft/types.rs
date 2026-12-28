@@ -38,18 +38,53 @@ pub struct Snapshot {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Msg {
-    PreVote { term: Term, last_index: Index, last_term: Term },
-    PreVoteResp { term: Term, granted: bool },
-    Vote { term: Term, last_index: Index, last_term: Term },
-    VoteResp { term: Term, granted: bool },
+    PreVote {
+        term: Term,
+        last_index: Index,
+        last_term: Term,
+    },
+    PreVoteResp {
+        term: Term,
+        granted: bool,
+    },
+    Vote {
+        term: Term,
+        last_index: Index,
+        last_term: Term,
+    },
+    VoteResp {
+        term: Term,
+        granted: bool,
+    },
     /// Also the heartbeat, when `entries` is empty. `round` is echoed back and is how a leader proves it
     /// was still the leader after a read arrived.
-    Append { term: Term, prev_index: Index, prev_term: Term, entries: Vec<Entry>, commit: Index, round: u64 },
+    Append {
+        term: Term,
+        prev_index: Index,
+        prev_term: Term,
+        entries: Vec<Entry>,
+        commit: Index,
+        round: u64,
+    },
     /// On success `match_index` is the last index known to equal the leader's log. On failure `hint` is
     /// where the leader should try next.
-    AppendResp { term: Term, ok: bool, match_index: Index, hint: Index, round: u64 },
-    InstallSnapshot { term: Term, snapshot: Box<Snapshot>, round: u64 },
-    SnapshotResp { term: Term, match_index: Index, round: u64 },
+    AppendResp {
+        term: Term,
+        ok: bool,
+        match_index: Index,
+        hint: Index,
+        round: u64,
+    },
+    InstallSnapshot {
+        term: Term,
+        snapshot: Box<Snapshot>,
+        round: u64,
+    },
+    SnapshotResp {
+        term: Term,
+        match_index: Index,
+        round: u64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

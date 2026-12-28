@@ -197,7 +197,11 @@ impl SessionFiles {
             let settings = path.file_name().and_then(|name| name.to_str()?.strip_suffix(SETTINGS));
             let orphan = settings.is_some_and(|id| {
                 let process = self.dir.join(format!("{id}.process"));
-                if process.exists() { process_in(&process).is_none() } else { older(STILLBORN) }
+                if process.exists() {
+                    process_in(&process).is_none()
+                } else {
+                    older(STILLBORN)
+                }
             });
             if orphan || older(FORGET_SESSION) {
                 let _ = fs::remove_file(path);
@@ -268,7 +272,8 @@ fn process_in(file: &Path) -> Option<u32> {
 /// mcp` nobody renews that while a command takes long.
 pub fn at_work(files: &Path, run: &Run) -> Option<u32> {
     let sessions = fs::read_dir(files.join("sessions")).ok()?.flatten().map(|entry| entry.path());
-    let has_it = |file: &Path| Journal::read_share(file).is_ok_and(|(job, epoch)| (job.run, epoch) == (run.id, run.epoch));
+    let has_it =
+        |file: &Path| Journal::read_share(file).is_ok_and(|(job, epoch)| (job.run, epoch) == (run.id, run.epoch));
     sessions.filter(|f| f.extension().is_none() && has_it(f)).find_map(|f| process_in(&f.with_extension("process")))
 }
 
@@ -293,13 +298,8 @@ const PAYERS: [&str; 3] = ["ANTHROPIC_", "CLAUDE_CODE_USE_", "CLAUDE_CODE_API_KE
 const FREE: [&str; 4] =
     ["ANTHROPIC_LOG", "ANTHROPIC_BETAS", "CLAUDE_CODE_USE_POWERSHELL_TOOL", "CLAUDE_CODE_USE_COWORK_PLUGINS"];
 /// Projects, addresses and keys of the clouds. Claude Code uses none of them until a `CLAUDE_CODE_USE_` names the cloud.
-const CLOUDS: [&str; 5] = [
-    "ANTHROPIC_AWS_",
-    "ANTHROPIC_BEDROCK_",
-    "ANTHROPIC_FOUNDRY_",
-    "ANTHROPIC_GOOGLE_CLOUD_",
-    "ANTHROPIC_VERTEX_",
-];
+const CLOUDS: [&str; 5] =
+    ["ANTHROPIC_AWS_", "ANTHROPIC_BEDROCK_", "ANTHROPIC_FOUNDRY_", "ANTHROPIC_GOOGLE_CLOUD_", "ANTHROPIC_VERTEX_"];
 
 /// The variables of this process that `claude` must not get. Others may not be UTF-8.
 pub fn payers() -> impl Iterator<Item = String> {
@@ -435,28 +435,27 @@ async fn answer(args: &Args, place: &Place, event: &Value) -> Option<Value> {
         Place::Cluster(_) => PATIENCE_CLUSTER,
     };
     let done = timeout(patience, hook.handle()).await;
-    let why = match done.unwrap_or_else(|_| Err(No::Down(format!("no answer within {patience:?}")))) {
-        Ok(said) => {
-            if away.is_some() && marker.is_some_and(|marker| fs::remove_file(marker).is_ok()) && said.is_none() {
-                return Some(json!({ "systemMessage": "kin hook: the journal is back" }));
+    let why =
+        match done.unwrap_or_else(|_| Err(No::Down(format!("no answer within {patience:?}")))) {
+            Ok(said) => {
+                if away.is_some() && marker.is_some_and(|marker| fs::remove_file(marker).is_ok()) && said.is_none() {
+                    return Some(json!({ "systemMessage": "kin hook: the journal is back" }));
+                }
+                return said;
             }
-            return said;
-        }
-        Err(No::Down(why)) => why,
-        Err(No::Taken | No::Lapsed) => {
-            return Some(stop(
+            Err(No::Down(why)) => why,
+            Err(No::Taken | No::Lapsed) => return Some(stop(
                 name,
                 "Another session has taken over this job. Whatever this one still does may be done twice, so it ends \
                  here.",
-            ))
-        }
-        // The person goes on with something else in a session that has done its job, or began with the wrong key.
-        Err(No::Closed(_)) if !args.unattended => return hook.turn_off("is closed"),
-        Err(No::Elsewhere(folder)) if !args.unattended => return hook.turn_off(&format!("belongs to {folder}")),
-        Err(No::Closed(why) | No::Elsewhere(why) | No::Waiting(why)) => return Some(stop(name, &why)),
-        Err(No::Refused(why)) => why,
-        Err(why @ No::Busy) => why.to_string(),
-    };
+            )),
+            // The person goes on with something else in a session that has done its job, or began with the wrong key.
+            Err(No::Closed(_)) if !args.unattended => return hook.turn_off("is closed"),
+            Err(No::Elsewhere(folder)) if !args.unattended => return hook.turn_off(&format!("belongs to {folder}")),
+            Err(No::Closed(why) | No::Elsewhere(why) | No::Waiting(why)) => return Some(stop(name, &why)),
+            Err(No::Refused(why)) => why,
+            Err(why @ No::Busy) => why.to_string(),
+        };
     hook.keep_end();
     // Creating it is what decides who says so. If it cannot be created, everybody does.
     let marked = marker.as_ref().map(|marker| (marker, OpenOptions::new().write(true).create_new(true).open(marker)));
@@ -554,16 +553,13 @@ impl Hook<'_> {
                 };
                 let mut said = held.map(|why| json!({ "hookSpecificOutput": refusal(&why) }));
                 if let Some(recap) = recap {
-                    let said = said.get_or_insert_with(|| {
-                        json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse" } })
-                    });
+                    let said =
+                        said.get_or_insert_with(|| json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse" } }));
                     said["hookSpecificOutput"]["additionalContext"] = recap.into();
                 }
                 Ok(said)
             }
-            "PostToolUse" | "PostToolUseFailure" => {
-                self.record(&mut journal, &[self.end()]).await
-            }
+            "PostToolUse" | "PostToolUseFailure" => self.record(&mut journal, &[self.end()]).await,
             "PostToolBatch" => {
                 let calls = self.event["tool_calls"].as_array().into_iter().flatten().filter(|c| self.concerns(c));
                 let left = calls.map(|c| {
@@ -726,7 +722,8 @@ pub const CLOSING: &str = "When all of the goal is reached, end your last messag
                            the job for good.";
 /// For sessions in which a person may ask for more.
 const NOT_YET: &str = "Leave it out if you only answered a question.";
-const ASK: &str = "Is the job done? If all of the goal is reached, say so in one line and end with the line JOB DONE. If \
+const ASK: &str =
+    "Is the job done? If all of the goal is reached, say so in one line and end with the line JOB DONE. If \
                    it cannot be reached, end with JOB FAILED: and the reason. Otherwise go on.";
 
 /// What the last message says about the job, if it does.

@@ -55,15 +55,25 @@ impl Options {
 
 #[derive(Debug)]
 pub enum Error {
-    Io { path: PathBuf, source: io::Error },
+    Io {
+        path: PathBuf,
+        source: io::Error,
+    },
     /// Another process has the directory open.
     Locked(PathBuf),
     /// No data here, and `Options::init` was not given.
     NotInitialised(PathBuf),
     /// The directory belongs to another node or cluster.
-    WrongMember { cluster: u64, node: NodeId },
+    WrongMember {
+        cluster: u64,
+        node: NodeId,
+    },
     /// Data that had been acknowledged is damaged or missing. Rebuild the node from its peers.
-    Corrupt { path: PathBuf, offset: u64, why: &'static str },
+    Corrupt {
+        path: PathBuf,
+        offset: u64,
+        why: &'static str,
+    },
     /// The host asked for something that would break the log. Nothing was written.
     Misuse(&'static str),
     /// An earlier write failed, so what is on disk is unknown. Only opening again can tell.

@@ -356,9 +356,7 @@ fn plausible(msg: &Msg) -> bool {
                 && *prev_index < LIMIT
                 && entries.iter().zip(prev_index + 1..).all(|(e, i)| e.index == i && e.term <= *term)
         }
-        Msg::AppendResp { term, match_index, hint, .. } => {
-            *term < LIMIT && *match_index < LIMIT && *hint < LIMIT
-        }
+        Msg::AppendResp { term, match_index, hint, .. } => *term < LIMIT && *match_index < LIMIT && *hint < LIMIT,
         Msg::InstallSnapshot { term, snapshot, .. } => {
             *term < LIMIT && snapshot.last_index < LIMIT && snapshot.last_term <= *term
         }

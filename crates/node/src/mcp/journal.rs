@@ -360,7 +360,8 @@ impl Journal {
             text.push_str(" The session that had it until now can no longer write to it.");
         }
         if let Some(folder) = self.elsewhere(&run) {
-            let _ = write!(text, " It belongs to the folder {}: if this is other work, use another key.", folder.display());
+            let _ =
+                write!(text, " It belongs to the folder {}: if this is other work, use another key.", folder.display());
         } else if other_goal {
             text.push_str(" Its goal is not the one you gave: if this is other work, use another key.");
         }
@@ -472,7 +473,8 @@ impl Journal {
             })?;
             check_len("goal", &goal)?;
             let nonce = local::random().map_err(down)?;
-            let input = serde_json::to_string(&Plan { goal, steps, nonce, folder: self.folder.clone() }).map_err(down)?;
+            let input =
+                serde_json::to_string(&Plan { goal, steps, nonce, folder: self.folder.clone() }).map_err(down)?;
             let submit = Command::Submit { key: key.to_owned(), agent: AGENT.into(), input, token_budget: u64::MAX };
             run = match self.apply(submit).await? {
                 Reply::Submitted { run, existing } => {
@@ -548,8 +550,7 @@ impl Journal {
             Some(step) => (step.seq, step.kind.unwrap_or((*kind).into()), step.input.clone()),
         };
         let (id, epoch) = (run.id, run.epoch);
-        let begin =
-            Command::StepBegin { run: id, epoch, seq, name: name.clone(), kind, input: recorded.clone() };
+        let begin = Command::StepBegin { run: id, epoch, seq, name: name.clone(), kind, input: recorded.clone() };
         match self.apply(begin).await? {
             Reply::Proceed { .. } => {}
             // Begun twice in one session, which therefore cannot know what became of the first time.
@@ -765,7 +766,9 @@ impl Journal {
     pub async fn still_waiting(&mut self, job: Handle) -> Said {
         let run = self.hold(job).await?;
         if self.unattended {
-            return Ok("Not over yet. End your turn now, without JOB DONE: a new session goes on when it is.".to_owned());
+            return Ok(
+                "Not over yet. End your turn now, without JOB DONE: a new session goes on when it is.".to_owned()
+            );
         }
         Ok(self.waiting(&run))
     }
@@ -976,11 +979,12 @@ impl Journal {
         let ended = ended_wait(run).filter(|s| !was_told(run, s, job));
         let mut past = run.clone();
         past.journal.retain(|s| ended.is_none_or(|ended| s.seq != ended.seq));
-        let mut text = asked.clone() + &effects::history(&past, lanes, RECAP - asked.len(), RECAP_EACH, |all| {
-            let dir = self.store.files().join("results");
-            let path = dir.join(format!("{:016x}-journal.txt", Plan::of(run).nonce));
-            local::private_dir(&dir).and_then(|()| fs::write(&path, all)).ok().map(|()| path)
-        });
+        let mut text = asked.clone()
+            + &effects::history(&past, lanes, RECAP - asked.len(), RECAP_EACH, |all| {
+                let dir = self.store.files().join("results");
+                let path = dir.join(format!("{:016x}-journal.txt", Plan::of(run).nonce));
+                local::private_dir(&dir).and_then(|()| fs::write(&path, all)).ok().map(|()| path)
+            });
         if let Some(step) = ended {
             let _ = match request(step) {
                 Some(name) => writeln!(

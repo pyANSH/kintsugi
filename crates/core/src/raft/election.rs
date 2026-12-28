@@ -36,11 +36,8 @@ impl Raft {
         self.role = Role::PreCandidate;
         self.leader = None;
         self.votes.clear();
-        let ask = Msg::PreVote {
-            term: self.term + 1,
-            last_index: self.log.last_index(),
-            last_term: self.log.last_term(),
-        };
+        let ask =
+            Msg::PreVote { term: self.term + 1, last_index: self.log.last_index(), last_term: self.log.last_term() };
         self.send_to_all(ask);
         self.count_vote(self.cfg.id);
     }
@@ -51,8 +48,7 @@ impl Raft {
         self.term += 1;
         self.voted_for = Some(self.cfg.id);
         self.votes.clear();
-        let ask =
-            Msg::Vote { term: self.term, last_index: self.log.last_index(), last_term: self.log.last_term() };
+        let ask = Msg::Vote { term: self.term, last_index: self.log.last_index(), last_term: self.log.last_term() };
         self.send_to_all(ask);
         self.count_vote(self.cfg.id);
     }

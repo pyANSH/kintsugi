@@ -121,9 +121,7 @@ impl Engine {
 
     fn execute(&mut self, cmd: &Command) -> Outcome {
         match cmd {
-            Command::Submit { key, agent, input, token_budget } => {
-                self.submit(key, agent, input, *token_budget)
-            }
+            Command::Submit { key, agent, input, token_budget } => self.submit(key, agent, input, *token_budget),
             Command::Poll { worker, agents, lease_ms } => self.poll(*worker, agents, *lease_ms),
             Command::Claim { run, worker, epoch, lease_ms } => self.claim(*run, *worker, *epoch, *lease_ms),
             Command::Heartbeat { run, epoch, lease_ms } => self.heartbeat(*run, *epoch, *lease_ms),

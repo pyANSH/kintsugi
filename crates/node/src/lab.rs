@@ -61,8 +61,10 @@ const START: Duration = Duration::from_secs(20);
 pub async fn main(home: &Home, page: PathBuf, port: u16) -> Result<()> {
     fs::metadata(&page).await.map_err(|e| {
         let page = page.display();
-        format!("{page}: {e}. Build the page as README.md says, and start this in the folder of the \
-                 repository, or give --page")
+        format!(
+            "{page}: {e}. Build the page as README.md says, and start this in the folder of the \
+                 repository, or give --page"
+        )
     })?;
     let mut router = Router::new();
     let mut address = String::new();
