@@ -12,11 +12,13 @@
 #   continue  claude alone; after the crash `claude --continue`
 #   mcp       the tools of `kin mcp`
 #   hooks     `kin run`
+#   blind     `kin run`, but the new session is not told what the earlier one did, so the hooks are the only guard. It
+#             runs only if you name it
 #
 # Prints a table, one line per job: requests, input tokens in thousands, and the price of all tokens in thousands of
 # fresh input tokens (output 5, written to the cache 2 or 1.25, read from it 0.1, as the API weighs them). Fails if a
-# job of the last two did not write every line exactly once or was not closed. All modes take about 500 short requests of
-# the subscription. Leaves its files behind and says where.
+# job of the last three did not write every line exactly once or was not closed. The first four take about 500 short
+# requests of the subscription. Leaves its files behind and says where.
 set -euo pipefail
 model=haiku jobs=4 modes=()
 while (($#)); do
@@ -31,6 +33,8 @@ kin=$(realpath "${KIN:-$(dirname "$0")/../target/release/kin}")
 work=$(mktemp -d "${TMPDIR:-/tmp}/kin-e2e.XXXXXX")
 # This is a test of the subscription, so no key may pay for it.
 unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
+# Nor may the result depend on your own CLAUDE.md, or on what Claude remembers of you.
+export CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 CLAUDE_CODE_DISABLE_AUTO_MEMORY=1
 options=(--model "$model" --setting-sources project --strict-mcp-config --permission-mode acceptEdits
     --allowedTools 'Bash(./append *)' mcp__kintsugi)
 
@@ -82,8 +86,11 @@ session() { # mode, size, dir, name of the transcript. Replaces this shell
                 "{\"mcpServers\":{\"kintsugi\":{\"command\":\"$kin\",\"args\":[\"mcp\",\"--data\",\"$dir/data\"]}}}" \
                 </dev/null >"$out.jsonl" 2>"$out.err"
             ;;
-        hooks)
-            printf '#!/bin/bash\nset -o pipefail\nclaude "$@" | tee -a "%s"\n' "$out.jsonl" >"$dir/claude"
+        hooks | blind)
+            local prompt=cat
+            [[ $mode == hooks ]] || prompt="sed '/^An earlier session worked on this job/,\$d'"
+            printf '#!/bin/bash\nset -o pipefail\n%s | claude "$@" | tee -a "%s"\n' "$prompt" "$out.jsonl" \
+                >"$dir/claude"
             chmod +x "$dir/claude"
             exec "$kin" run --key the-lines --data "$dir/data" --claude "$dir/claude" -- "$goal" "${options[@]}" \
                 </dev/null >"$out.result" 2>"$out.err"
@@ -150,9 +157,11 @@ job() { # mode, size, moment
         cp "$dir/work/log.txt" "$dir/log-at-crash.txt" 2>/dev/null || true
         (session "$1" "$2" "$dir" second) || true
     fi
-    if [[ $1 == mcp || $1 == hooks ]]; then
-        echo '{"id":1,"method":"tools/call","params":{"name":"job_open","arguments":{"key":"the-lines"}}}' |
-            "$kin" mcp --data "$dir/data" >"$dir/state"
+    if [[ $1 == mcp || $1 == hooks || $1 == blind ]]; then
+        "$kin" mcp --data "$dir/data" >"$dir/state" <<'EOF'
+{"id":1,"method":"tools/call","params":{"name":"job_open","arguments":{"key":"the-lines"}}}
+{"id":2,"method":"tools/call","params":{"name":"jobs","arguments":{}}}
+EOF
     fi
 }
 
@@ -160,7 +169,8 @@ echo "model $model, files in $work" >&2
 for mode in "${modes[@]}"; do
     for size in tiny heavy; do
         for when in never finished before after; do
-            [[ $mode == continue && $when == never ]] && continue # the same as plain
+            # These two differ from `plain` and `hooks` only after a crash.
+            [[ $when == never && ($mode == continue || $mode == blind) ]] && continue
             while (($(jobs -rp | wc -l) >= jobs)); do wait -n || true; done
             (job "$mode" "$size" "$when" 2>"$work/$mode-$size-$when.err" && echo "done: $mode $size $when" >&2) &
         done
@@ -211,10 +221,16 @@ for size in WANTED:
             wrong = [l for l in lines if l not in WANTED[size]]
             verdict = "; ".join(f"{len(which)} {what}" for which, what in
                                 [(twice, "twice"), (missing, "missing"), (wrong, "wrong")] if which) or "each once"
-            state = folder / "state"
-            if state.exists() and "is closed. Result" not in state.read_text():
-                verdict += "; NOT CLOSED"
-            failed |= mode in ("mcp", "hooks") and verdict != "each once"
+            if when != "never" and not (folder / "second.jsonl").exists():
+                verdict += "; NOT KILLED, the session was faster"
+                failed = True
+            elif mode in ("mcp", "hooks", "blind"):
+                state = (folder / "state").read_text()
+                # With the tools a session may have made up a key of its own.
+                said = "".join(f.read_text() for f in [folder / "first.jsonl", folder / "second.jsonl"] if f.exists())
+                if "is closed. Result" not in state and not ("No open jobs" in state and "__job_close" in said):
+                    verdict += "; NOT CLOSED"
+                failed |= verdict != "each once"
             print(f"{mode:9}{size:7}{when:10}{cell(0, 'd'):>12}{cell(1, '.0f'):>14}{cell(2, '.1f'):>14}  {verdict}")
 sys.exit(failed)
 PY
