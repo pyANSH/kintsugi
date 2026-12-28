@@ -10,6 +10,7 @@
 //! process dies, the kernel drops its lock, the others lose their connection, and the first to ask again takes
 //! over. A request caught in between is repeated with its old number, and the engine's sessions make sure that it
 //! counts once.
+use crate::files;
 use crate::storage::{self, Options, Storage};
 use crate::wire::{read_frame, write_frame, MAX_FRAME};
 use kintsugi_core::engine::{
@@ -94,7 +95,7 @@ pub fn default_dir() -> PathBuf {
 /// Makes a folder that only its owner can look into. One that is there already keeps its rights, as it may have been
 /// made for other things too.
 pub fn make_dir(dir: &Path) -> io::Result<()> {
-    DirBuilder::new().recursive(true).mode(0o700).create(dir)
+    files::make_dir(dir, 0o700)
 }
 
 /// The same for a folder that is all ours, which is closed to others whoever made it.

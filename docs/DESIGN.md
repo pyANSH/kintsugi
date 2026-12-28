@@ -195,7 +195,8 @@ Rewinding restores the nearest checkpoint and replays the recorded ops. Checkpoi
 
 `kin node|worker|ledger|up|down|status|submit|runs|show|signal|torture|hunt|replay|mcp|hook|run|lab`. Storage:
 append-only segments with length and CRC-32C per write, fsync, torn-tail recovery, snapshot written to a temporary file
-then renamed. Peers over TCP with length-prefixed postcard
+then renamed. All of that goes through `files.rs`: in a debug build, and so in all tests, it panics if something is
+called durable that was written, renamed or created without an fsync. Peers over TCP with length-prefixed postcard
 frames. Clients over HTTP JSON; `GET /v1/live` streams `View` by server-sent events.
 
 - `kin up` makes the data folders of a new cluster before its first node starts, and never again. An empty folder is from

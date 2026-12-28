@@ -113,6 +113,12 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
   the thread that writes the snapshot shares the lock, the pid file is held until the process has ended, and a node
   that stops leaves its snapshot unfinished. [`a_node_keeps_its_locks_for_as_long_as_it_can_write`,
   `a_directory_is_in_use_until_its_snapshot_is_written`]
+- **A power cut could take the whole folder of a new store.** The name of a new folder is in the folder above it, and
+  that one needs an fsync too. Only the last folder of the path got it. For the local store in `~/.local/share/kintsugi`
+  that was the folder `store`, but not `kintsugi` itself. So a power cut soon after the first start could, on some file
+  systems, remove everything that had been acknowledged. Now a store syncs all folders above it before it takes its
+  first entry. We found this while we made the check for a forgotten fsync, and have not seen it happen.
+  [`a_new_folder_is_durable_with_those_above_it`]
 - **Large requests filled the memory.** The log was folded into a snapshot every 10,000 entries, however large they
   were, so it could grow to gigabytes. Now bytes count as well.
   [`a_large_log_is_folded_early_and_a_large_state_holds_nobody_up`, `bytes_are_counted_from_the_newest_snapshot`]
@@ -354,6 +360,10 @@ kept in `crates/sim/scenarios`.
   and that ends its access to what it had to write. The wrong order does not compile any more, in any of the three
   loops.
   [the second example of `Ready`, which must not compile]
+- **A missing fsync showed nowhere.** Without the fsync of the log all tests passed too, since a killed process does not
+  lose what the system still has in memory. In a debug build the storage now panics if it calls something durable that
+  was written, renamed or created without an fsync. We took out each fsync of the storage and of the first `kin up` that
+  the promise depends on, eight and four, and the tests noticed every one. [`a_forgotten_fsync_is_noticed`]
 
 ## Planted bugs
 
@@ -397,6 +407,9 @@ Some paths are never taken in the simulator. Unit tests in `crates/core/tests/en
 
 The hunter runs Raft and the engine as they are, but not the node around them. What remains unproven there:
 
+- **An fsync that is not carried out.** We check that the node asks for it. If the system or the disk says "done" and
+  does not do it, acknowledged data can be lost. No test cuts the power of a real machine.
+- **A write that goes past `files.rs`.** The check for a forgotten fsync sees only what goes through that file.
 - **The loops of the node and of the local store.** The compiler keeps them from sending first and writing later, but
   not from saying "written" without having written. The tests of the loop have a few histories written by hand, and
   `kin torture` tries only what happens to happen on one machine. Neither can repeat a run from its seed.

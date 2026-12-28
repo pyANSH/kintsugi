@@ -11,13 +11,14 @@
 use super::effects;
 use super::store::Store;
 use crate::crc::crc32c;
+use crate::files::{self, SafeFile};
 use crate::local;
 use kintsugi_core::engine::{Command, Epoch, Millis, Reply, Run, RunId, RunStatus, StepKind, StepRecord, StepState};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Write as _};
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Write as _};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
@@ -1177,14 +1178,16 @@ pub fn clip(text: &str, max: usize) -> String {
 
 /// Whole and on disk when this returns, since the journal is about to refer to it.
 fn write_durably(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
-    local::private_dir(dir)?;
-    let (path, tmp) = (dir.join(name), dir.join(format!("{name}.{}.tmp", std::process::id())));
-    let mut file = File::create(&tmp)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    fs::rename(&tmp, &path)?;
-    File::open(dir)?.sync_all()?;
-    File::open(dir.parent().unwrap_or(dir))?.sync_all()
+    files::promise(|| {
+        local::private_dir(dir)?;
+        let (path, tmp) = (dir.join(name), dir.join(format!("{name}.{}.tmp", std::process::id())));
+        let mut file = SafeFile::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        file.rename(&path)?;
+        files::sync_dir(dir)?;
+        files::sync_dir(dir.parent().unwrap_or(dir))
+    })
 }
 
 #[cfg(test)]

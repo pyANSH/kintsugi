@@ -22,12 +22,13 @@
 //! and what reveals that one went missing.
 
 use crate::crc::crc32c;
+use crate::files::{self, SafeFile};
 use kintsugi_core::raft::{Durable, Entry, HardState, Index, NodeId, Snapshot, Term, Writes};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fmt;
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{self, BufWriter, Seek, Write};
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -235,14 +236,14 @@ pub struct Folded {
 impl Folder {
     pub fn write(self, snap: &Snapshot) -> Result<Folded> {
         // Not the name for one that comes from the leader, which may come at the same time. The lock keeps others out.
-        let (at, bytes) = write_snapshot(&self.dir, "folding.tmp", snap)?;
+        let (at, bytes) = files::promise(|| write_snapshot(&self.dir, "folding.tmp", snap))?;
         Ok(Folded { at, bytes, log_bytes: self.log_bytes })
     }
 }
 
 /// The body of a frame on its way to the disk, without a copy of all of it in memory.
 struct Body {
-    file: File,
+    file: SafeFile,
     crc: u32,
     len: u64,
     /// The serialiser says that something went wrong, but not what.
@@ -270,7 +271,7 @@ impl Write for Body {
 fn write_snapshot(dir: &Path, tmp: &str, snap: &Snapshot) -> Result<(Mark, u64)> {
     let at = Mark { index: snap.last_index, term: snap.last_term };
     let (place, tmp, path) = ((at.index, at.term), dir.join(tmp), dir.join(snapshot_name(at)));
-    let mut file = File::create(&tmp).at(&tmp)?;
+    let mut file = SafeFile::create(&tmp).at(&tmp)?;
     file.write_all(&[0; HEADER]).at(&tmp)?;
     let body = Body { file, crc: checksum(place, &[]), len: 0, trouble: None };
     let mut body = BufWriter::with_capacity(PIECE, body);
@@ -285,7 +286,7 @@ fn write_snapshot(dir: &Path, tmp: &str, snap: &Snapshot) -> Result<(Mark, u64)>
     file.rewind().at(&tmp)?;
     file.write_all(&header(place, len, crc)?).at(&tmp)?;
     file.sync_all().at(&tmp)?;
-    fs::rename(&tmp, &path).at(&path)?;
+    file.rename(&path).at(&path)?;
     sync_dir(dir)?;
     Ok((at, HEADER as u64 + len))
 }
@@ -309,18 +310,18 @@ fn snapshot_name(at: Mark) -> String {
 }
 
 /// Creates or replaces a file so that a crash leaves the old state or the new one. Returns it open for appending.
-fn publish(dir: &Path, name: &str, bytes: &[u8]) -> Result<File> {
+fn publish(dir: &Path, name: &str, bytes: &[u8]) -> Result<SafeFile> {
     let (path, tmp) = (dir.join(name), dir.join(format!("{name}.tmp")));
-    let mut file = File::create(&tmp).at(&tmp)?;
+    let mut file = SafeFile::create(&tmp).at(&tmp)?;
     file.write_all(bytes).at(&tmp)?;
     file.sync_all().at(&tmp)?;
-    fs::rename(&tmp, &path).at(&path)?;
+    file.rename(&path).at(&path)?;
     sync_dir(dir)?;
     Ok(file)
 }
 
 fn sync_dir(dir: &Path) -> Result<()> {
-    File::open(dir).and_then(|d| d.sync_all()).at(dir)
+    files::sync_dir(dir).at(dir)
 }
 
 struct Lock(File);
@@ -357,7 +358,7 @@ pub struct Storage {
     segment_bytes: u64,
     /// Oldest first, never empty; the last one is `file`.
     segments: VecDeque<Segment>,
-    file: File,
+    file: SafeFile,
     len: u64,
     /// Bytes of records since the newest snapshot.
     fresh: u64,
@@ -372,17 +373,17 @@ impl Storage {
     /// Opens the directory and reads back everything that was saved, or says why that is impossible.
     pub fn open(dir: impl AsRef<Path>, opts: Options) -> Result<(Storage, Durable)> {
         let dir = dir.as_ref();
-        if opts.init && !dir.exists() {
-            fs::create_dir_all(dir).at(dir)?;
-            let dir = fs::canonicalize(dir).at(dir)?;
-            dir.parent().map_or(Ok(()), sync_dir)?;
-        }
-        if !dir.is_dir() {
-            return Err(Error::NotInitialised(dir.to_owned()));
-        }
-        let lock = Lock::take(dir)?;
-        identify(dir, &opts)?;
-        recover(dir.to_owned(), opts.segment_bytes, Arc::new(lock))
+        files::promise(|| {
+            if opts.init {
+                files::make_dir(dir, 0o777).at(dir)?;
+            }
+            if !dir.is_dir() {
+                return Err(Error::NotInitialised(dir.to_owned()));
+            }
+            let lock = Lock::take(dir)?;
+            identify(dir, &opts)?;
+            recover(dir.to_owned(), opts.segment_bytes, Arc::new(lock))
+        })
     }
 
     /// When this returns, the writes are durable, and the host may say so to `Ready::written`.
@@ -442,7 +443,7 @@ impl Storage {
             return Err(Error::Broken);
         }
         self.broken = true;
-        let done = work(self)?;
+        let done = files::promise(|| work(self))?;
         self.broken = false;
         Ok(done)
     }
@@ -525,13 +526,13 @@ impl Storage {
         let Head { snapshot, last, .. } = self.head;
         while self.segments.len() > 1 && (last == snapshot || self.segments[0].max <= snapshot.index) {
             let path = self.dir.join(segment_name(self.segments[0].seq));
-            fs::remove_file(&path).at(&path)?;
+            files::remove(&path).at(&path)?;
             self.segments.pop_front();
         }
         let keep = snapshot_name(snapshot);
         for name in list(&self.dir)?.iter().filter(|n| n.ends_with(".snap") && **n != keep) {
             let path = self.dir.join(name);
-            fs::remove_file(&path).at(&path)?;
+            files::remove(&path).at(&path)?;
         }
         Ok(())
     }
@@ -568,6 +569,8 @@ fn identify(dir: &Path, opts: &Options) -> Result<()> {
     if !opts.init {
         return Err(Error::NotInitialised(dir.to_owned()));
     }
+    // From here on the folder may hold what was acknowledged, and it is worth nothing if nobody can find it.
+    files::sync_way_to(dir).at(dir)?;
     publish(dir, &segment_name(1), &first)?;
     publish(dir, MEMBER, &serde_json::to_vec(&ours).expect("plain struct"))?;
     Ok(())
@@ -645,12 +648,12 @@ fn recover(dir: PathBuf, segment_bytes: u64, lock: Arc<Lock>) -> Result<(Storage
     // After a mere process crash the last write may have been read back from memory. It is about to be acted
     // upon, so make it durable first.
     let path = dir.join(segment_name(newest));
-    let file = OpenOptions::new().append(true).open(&path).at(&path)?;
+    let mut file = SafeFile::open(OpenOptions::new().append(true), &path).at(&path)?;
     file.set_len(len).and_then(|()| file.sync_all()).at(&path)?;
     sync_dir(&dir)?;
     for name in names.into_iter().filter(|n| n.ends_with(".tmp")).chain(leftover) {
         let path = dir.join(name);
-        fs::remove_file(&path).at(&path)?;
+        files::remove(&path).at(&path)?;
     }
 
     let durable = Durable { hard_state: head.hard_state, snapshot, entries };

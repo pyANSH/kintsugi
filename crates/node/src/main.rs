@@ -428,9 +428,8 @@ async fn serve_ledger(home: &Home, args: LedgerArgs) -> Result<()> {
 /// A new one gets all its data folders before the first node starts, and the file `complete` says that it has them.
 /// From then on an empty data folder is a lost disk, and its node must not vote again.
 fn found(home: &Home, args: &Up) -> Result<Cluster> {
-    let complete = home.0.join("complete");
     let known = if home.config().exists() { Some(home.load()?) } else { None };
-    let exists = complete.exists() || (1..=7).any(|id| server::vitals(&home.node(id)).is_some());
+    let exists = home.is_complete() || (1..=7).any(|id| server::vitals(&home.node(id)).is_some());
     let as_wanted = |c: &Cluster| {
         args.nodes.is_none_or(|n| usize::from(n) == c.nodes.len())
             && args.port.is_none_or(|port| c.ledger.ends_with(&format!(":{port}")))
@@ -464,8 +463,7 @@ fn found(home: &Home, args: &Up) -> Result<Cluster> {
                 let options = storage::Options { init: true, ..storage::Options::new(cluster.id, node.id) };
                 Storage::open(home.node(node.id), options)?;
             }
-            fs::File::create(complete)?.sync_all()?;
-            fs::File::open(&home.0)?.sync_all()?;
+            home.set_complete()?;
             Ok(cluster)
         }
     }

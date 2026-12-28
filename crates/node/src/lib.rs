@@ -21,6 +21,7 @@ macro_rules! eprint {
 pub mod client;
 pub mod cluster;
 pub mod crc;
+mod files;
 pub mod hook;
 pub mod http;
 pub mod lab;

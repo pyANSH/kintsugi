@@ -186,6 +186,14 @@ fn bytes_are_counted_from_the_newest_snapshot() {
     assert!(storage.log_bytes() < 500 && storage.snapshot_bytes() == size);
 }
 
+/// Not only the last folder is new. A debug build panics if the entry of any of them was not synced, see `files`.
+#[test]
+fn a_new_folder_is_durable_with_those_above_it() {
+    let dir = fresh("way").join("a/b/c");
+    drop(create(&dir));
+    assert_eq!(open(&dir).unwrap().1, Durable::default());
+}
+
 #[test]
 fn what_was_saved_is_read_back() {
     let dir = fresh("read_back");

@@ -1,4 +1,5 @@
 //! Who is in the cluster, where its files are, and the processes that run on this machine.
+use crate::files::{self, SafeFile};
 use crate::local::random;
 use crate::worker::Provider;
 use crate::{Error, Result};
@@ -182,12 +183,27 @@ impl Home {
     /// Durable, and never half of it: without its id the data of a cluster is worth nothing. For the owner only,
     /// like everything here.
     fn replace(&self, path: &Path, value: &impl Serialize) -> Result<()> {
-        let draft = path.with_extension(format!("json.{:016x}", random()?));
-        let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&draft)?;
-        file.write_all(&serde_json::to_vec_pretty(value)?)?;
-        file.sync_all()?;
-        fs::rename(draft, path)?;
-        Ok(File::open(&self.0)?.sync_all()?)
+        files::promise(|| {
+            let draft = path.with_extension(format!("json.{:016x}", random()?));
+            let mut file = SafeFile::open(OpenOptions::new().write(true).create_new(true).mode(0o600), &draft)?;
+            file.write_all(&serde_json::to_vec_pretty(value)?)?;
+            file.sync_all()?;
+            file.rename(path)?;
+            Ok(files::sync_dir(&self.0)?)
+        })
+    }
+
+    /// The file `complete` says that every node has its data folder. If it got lost, a lost disk could pass for a new
+    /// one at the next `kin up`.
+    pub fn is_complete(&self) -> bool {
+        self.0.join("complete").exists()
+    }
+
+    pub fn set_complete(&self) -> io::Result<()> {
+        files::promise(|| {
+            SafeFile::create(&self.0.join("complete"))?.sync_all()?;
+            files::sync_dir(&self.0)
+        })
     }
 
     /// Waits until nobody else starts or stops processes here. The folder has to exist.
