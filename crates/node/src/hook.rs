@@ -245,6 +245,21 @@ impl SessionFiles {
         }
     }
 
+    /// How calls ended that the journal could not be told of. Its disk may be full, so this is elsewhere if possible.
+    fn lost(&self) -> PathBuf {
+        own_folder().unwrap_or(self.dir.clone()).join(format!("kin-hook-{}.lost", self.id))
+    }
+
+    fn add_to_lost(&self, end: &End) -> io::Result<()> {
+        let mut file = File::options().create(true).append(true).open(self.lost())?;
+        file.write_all(format!("{}\n", serde_json::to_string(end)?).as_bytes())
+    }
+
+    fn read_lost(&self) -> Vec<End> {
+        let text = fs::read_to_string(self.lost()).unwrap_or_default();
+        text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect()
+    }
+
     /// Exists from the moment a call is held back until the message it came in is dealt with. The main conversation
     /// and every subagent have messages of their own.
     fn held(&self, agent: &str) -> PathBuf {
@@ -258,6 +273,9 @@ impl SessionFiles {
         Some(own_folder()?.join(format!("kin-hook-{}.away", self.id)))
     }
 }
+
+/// The number of a call, and how it came out.
+type End = (String, Result<String, String>);
 
 const SETTINGS: &str = ".settings.json";
 
@@ -430,6 +448,7 @@ async fn answer(args: &Args, place: &Place, event: &Value) -> Option<Value> {
     let marker = hook.files.away();
     let away = marker.as_ref().and_then(|marker| fs::metadata(marker).and_then(|m| m.modified()).ok());
     if away.is_some_and(|since| since.elapsed().is_ok_and(|age| age < LEAVE_ALONE)) {
+        hook.keep_end();
         return None;
     }
     let patience = match place {
@@ -460,6 +479,7 @@ async fn answer(args: &Args, place: &Place, event: &Value) -> Option<Value> {
         Err(No::Refused(why)) => why,
         Err(why @ No::Busy) => why.to_string(),
     };
+    hook.keep_end();
     // Creating it is what decides who says so. If it cannot be created, everybody does.
     let marked = marker.as_ref().map(|marker| (marker, OpenOptions::new().write(true).create_new(true).open(marker)));
     let again = match marked {
@@ -544,7 +564,8 @@ impl Hook<'_> {
                     let call = Call::new(event("tool_name"), event("tool_use_id"), &self.event["tool_input"]);
                     let held = journal.before(job, &call, self.held().exists()).await?;
                     if held.is_some() {
-                        File::create(self.held()).map_err(|e| No::Down(e.to_string()))?;
+                        // Without this file the next call may run. But this one must not, even if the disk is full.
+                        let _ = File::create(self.held());
                     }
                     held
                 };
@@ -558,18 +579,18 @@ impl Hook<'_> {
                 Ok(said)
             }
             "PostToolUse" | "PostToolUseFailure" => {
-                let outcome = (event("tool_use_id").to_owned(), outcome(self.event));
-                self.record(&mut journal, &[outcome]).await
+                self.record(&mut journal, &[self.end()]).await
             }
             "PostToolBatch" => {
                 let calls = self.event["tool_calls"].as_array().into_iter().flatten().filter(|c| self.concerns(c));
-                let left: Vec<_> = calls
-                    .map(|c| {
-                        let why = shown(&c["tool_response"]);
-                        (c["tool_use_id"].as_str().unwrap_or_default().to_owned(), Err(format!("did not finish: {why}")))
-                    })
-                    .collect();
-                self.record(&mut journal, &left).await
+                let left = calls.map(|c| {
+                    let why = shown(&c["tool_response"]);
+                    (c["tool_use_id"].as_str().unwrap_or_default().to_owned(), Err(format!("did not finish: {why}")))
+                });
+                // The event does not say which of them succeeded, so what is known of them comes first.
+                let mut ends = self.files.read_lost();
+                ends.extend(left);
+                self.record(&mut journal, &ends).await
             }
             "SessionStart" if event("source") == "compact" => {
                 let Ok((job, _)) = Journal::read_share(&self.files.job()) else { return Ok(None) };
@@ -634,11 +655,19 @@ impl Hook<'_> {
         Ok((job, recap.map(|recap| format!("{}\n{CLOSING} {NOT_YET}", resumed(&run, &recap)))))
     }
 
-    async fn record(
-        &self,
-        journal: &mut Journal,
-        outcomes: &[(String, Result<String, String>)],
-    ) -> Result<Option<Value>, No> {
+    /// How the call of this event came out.
+    fn end(&self) -> End {
+        (self.event["tool_use_id"].as_str().unwrap_or_default().to_owned(), outcome(self.event))
+    }
+
+    /// If this event is the end of a call and the journal cannot be told, it is told at the end of a later batch.
+    fn keep_end(&self) {
+        if ["PostToolUse", "PostToolUseFailure"].map(Value::from).contains(&self.event["hook_event_name"]) {
+            let _ = self.files.add_to_lost(&self.end());
+        }
+    }
+
+    async fn record(&self, journal: &mut Journal, outcomes: &[End]) -> Result<Option<Value>, No> {
         // No job: the session began before there was a hook, or the store was away.
         let Ok((job, _)) = Journal::read_share(&self.files.job()) else { return Ok(None) };
         journal.share(self.files.job(), job);

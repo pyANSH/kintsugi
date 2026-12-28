@@ -824,6 +824,21 @@ fn what_has_no_effect_is_not_journalled() {
     assert!(fs::read_dir(&dir.0).unwrap().next().is_none(), "not even the store was opened");
 }
 
+
+#[test]
+fn a_call_is_held_back_even_if_that_cannot_be_noted() {
+    let dir = Folder::new();
+    let first = Hooks { dir: &dir.0, id: "s1", options: &[] };
+    first.prompt("g");
+    first.run("t1", "send a", "");
+    let second = Hooks { id: "s2", ..first };
+    second.send("SessionStart", json!({ "source": "startup" }));
+    // As if there were no room for another file.
+    let note = format!("{}.00000000.held", session("s2"));
+    std::os::unix::fs::symlink("/nowhere/at/all", dir.0.join("sessions").join(note)).unwrap();
+    has(denied(&second.before("u1", "send a"), false), &["succeeded already"]);
+}
+
 #[test]
 fn subagents_side_by_side_lose_nothing() {
     let dir = Folder::new();
@@ -892,7 +907,8 @@ fn a_store_that_does_not_answer_slows_nothing_down_and_is_reported_once() {
     assert!(began.elapsed() < Duration::from_secs(6), "{:?}", began.elapsed());
 
     // It is tried again after a while, and still not reported twice.
-    let marker = fs::read_dir(own_folder(&dir.0)).unwrap().next().unwrap().unwrap().path();
+    let mut files = fs::read_dir(own_folder(&dir.0)).unwrap().map(|entry| entry.unwrap().path());
+    let marker = files.find(|path| path.extension() != Some(OsStr::new("lost"))).unwrap();
     assert_eq!((rights(&own_folder(&dir.0)), marker.extension()), (0o700, Some(OsStr::new("away"))));
     let a_minute_ago = std::time::SystemTime::now() - Duration::from_secs(60);
     let age = || fs::File::options().write(true).open(&marker).unwrap().set_modified(a_minute_ago).unwrap();
@@ -904,6 +920,36 @@ fn a_store_that_does_not_answer_slows_nothing_down_and_is_reported_once() {
     hooks.after("t8", "send d", "");
     assert!(!marker.exists());
     has(context(&hooks.send("SessionStart", json!({ "source": "compact" }))), &["send d"]);
+}
+
+/// The end of the first call gets lost, and the store is back before the message with both calls is through.
+#[test]
+fn an_action_whose_end_got_lost_has_not_failed() {
+    let dir = Folder::new();
+    let hooks = Hooks { dir: &dir.0, id: "s", options: &[] };
+    let mut holder = Session::start(&dir.0);
+    has(holder.call("jobs", json!({})).unwrap(), &["No open jobs"]);
+    hooks.prompt("g");
+    let mut calls = ["a", "b", "c"].map(|name| call(name, &format!("send {name}")));
+    assert_eq!(hooks.before("a", "send a"), Value::Null);
+    assert_eq!(hooks.before("b", "send b"), Value::Null);
+    assert_eq!(hooks.before("c", "send c"), Value::Null);
+    signal(holder.kin.id(), "-STOP");
+    calls[0]["tool_response"] = json!({ "stdout": "sent, id 7", "stderr": "", "interrupted": false });
+    has(hooks.send("PostToolUse", calls[0].clone())["systemMessage"].as_str().unwrap(), &["goes on without it"]);
+    // Not even tried.
+    hooks.after("b", "send b", "sent, id 8");
+    signal(holder.kin.id(), "-CONT");
+    fs::remove_file(own_folder(&dir.0).join(format!("kin-hook-{}.away", session("s")))).unwrap();
+    for (call, said) in calls.iter_mut().zip(["sent, id 7", "sent, id 8", "This command requires approval"]) {
+        call["tool_response"] = said.into();
+    }
+    hooks.send("PostToolBatch", json!({ "tool_calls": calls }));
+
+    let next = Hooks { id: "s2", ..hooks };
+    let recap = context(&next.send("SessionStart", json!({ "source": "startup" })));
+    has(&recap, &["send a  # call a: sent, id 7", "send b  # call b: sent, id 8", "FAILED: did not finish: This"]);
+    has(denied(&next.before("d", "send a"), false), &["succeeded already"]);
 }
 
 /// What `kin` keeps outside the data folder, if this is the temporary folder.

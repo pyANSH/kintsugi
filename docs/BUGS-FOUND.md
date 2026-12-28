@@ -254,6 +254,14 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
   write the new epoch into the file of the old session, so the hooks stopped the new one as if it had lost its job. A
   session that opens a waiting job now gets a handle with a number of its own.
   [`a_session_that_comes_while_the_job_waits_is_not_taken_for_the_last_one`]
+- **A finished action could be recorded as failed.** If the store was away when an action ended, its end was lost. If
+  the store was back before the message with that action was through, the hook at the end of the message recorded every
+  open action as failed, because Claude Code does not say there which one succeeded. The next session is told that it
+  may repeat what failed. A hook that cannot record an end now keeps it in a file, and the end of a later message
+  brings it. [`an_action_whose_end_got_lost_has_not_failed`]
+- **A command that was to be held back could run.** The hook made a file, so that the rest of the message waits too. If
+  it could not make that file, it reported a broken journal and let the command go. Now the command is held back in any
+  case. [`a_call_is_held_back_even_if_that_cannot_be_noted`]
 - **Messages stayed invisible after going back in time.** The page remembered the highest message it had shown and drew
   only newer ones, but after a jump back the numbers are lower. A jump now clears that memory. There is no test for this
   one.
