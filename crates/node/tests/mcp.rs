@@ -319,7 +319,7 @@ fn kill_the_session_or_only_the_server() {
     s.kill();
 
     let mut s = Session::start(&dir.0);
-    has(s.call("jobs", json!({})).unwrap(), &["`k`: a session has it, or died with it within the last minute"]);
+    has(s.call("jobs", json!({})).unwrap(), &["If you were given one", "`k`: in use less than a minute ago"]);
     has(s.open("k"), &["Job 1.2 resumed", "0 build: built", "step 1 `test`", "that is safe"]);
     let other = json!({ "job": "1.2", "name": "test", "kind": "once", "input": "in other words" });
     has(s.call("step_begin", other).unwrap(), &["Go: step 1", "this input, which counts: do test"]);

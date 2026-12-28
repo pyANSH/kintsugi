@@ -759,14 +759,15 @@ impl Journal {
             return Ok("No open jobs.".to_owned());
         }
         let mut text = String::from(
-            "Open jobs, newest first. job_open {key} resumes one, and takes it from a session that has it.",
+            "Open jobs, newest first. job_open {key} goes on with one, and takes it from the session that has it. If you \
+             were given one of these jobs, open it at once: after a crash it still looks in use for a minute.",
         );
         for run in jobs.iter().take(MAX_LISTED) {
             let plan = Plan::of(run);
             let done = effects::steps_done(run);
             let state = match run.status {
                 RunStatus::Leased { .. } if self.holds(run) => "open in this session",
-                RunStatus::Leased { .. } => "a session has it, or died with it within the last minute",
+                RunStatus::Leased { .. } => "in use less than a minute ago",
                 RunStatus::Waiting => "waiting",
                 _ => "interrupted",
             };
