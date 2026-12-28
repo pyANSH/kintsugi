@@ -13,7 +13,9 @@ use super::store::Store;
 use crate::crc::crc32c;
 use crate::files::{self, SafeFile};
 use crate::local;
-use kintsugi_core::engine::{Command, Epoch, Millis, Reply, Run, RunId, RunStatus, StepKind, StepRecord, StepState};
+use kintsugi_core::engine::{
+    Command, Epoch, Millis, Reply, Run, RunId, RunStatus, StepKind, StepRecord, StepState, WorkerId,
+};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -824,15 +826,20 @@ impl Journal {
 
     /// Writes the file that [`Journal::share`] needs.
     pub fn write_share(file: &Path, job: Handle, epoch: Epoch) -> io::Result<()> {
-        fs::rename(Journal::draft_share(file, job, epoch)?, file)
+        fs::rename(Journal::draft_share(file, std::process::id().into(), job, epoch)?, file)
     }
 
     /// The half of that which needs room on the disk. To the rest of the session an epoch that is not in the file is
-    /// that of a stranger. So this comes before anything that raises the epoch.
-    pub fn draft_share(file: &Path, job: Handle, epoch: Epoch) -> io::Result<PathBuf> {
-        let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
-        fs::write(&tmp, format!("{job} {epoch}"))?;
-        Ok(tmp)
+    /// that of a stranger. So this comes before anything that raises the epoch. It has the name of the lease that will
+    /// do so: if this process ends before it can say that it has the lease, the next one sees it.
+    pub fn draft_share(file: &Path, lease: WorkerId, job: Handle, epoch: Epoch) -> io::Result<PathBuf> {
+        let draft = Journal::draft_of(file, lease);
+        fs::write(&draft, format!("{job} {epoch}"))?;
+        Ok(draft)
+    }
+
+    fn draft_of(file: &Path, lease: WorkerId) -> PathBuf {
+        file.with_extension(format!("{lease:016x}.tmp"))
     }
 
     /// The job of a session, and its epoch now.
@@ -874,10 +881,11 @@ impl Journal {
                 }
                 let run = match run.status {
                     RunStatus::Ready => {
-                        let file = self.shared.get(&job).cloned();
-                        let draft = file.as_ref().map(|file| Journal::draft_share(file, job, epoch + 1));
+                        let (file, lease) = (self.shared.get(&job).cloned(), local::random().map_err(down)?);
+                        let draft = file.as_ref().map(|file| Journal::draft_share(file, lease, job, epoch + 1));
                         let draft = draft.transpose().map_err(down)?;
-                        let run = self.store.claim(run.id, Some(epoch), self.lease_ms).await.map_err(down)?;
+                        let claim = self.store.claim_as(lease, run.id, Some(epoch), self.lease_ms);
+                        let run = claim.await.map_err(down)?;
                         if let (Some(draft), Some(file)) = (draft, file) {
                             let _ = if run.is_some() { fs::rename(draft, file) } else { fs::remove_file(draft) };
                         }
@@ -889,6 +897,12 @@ impl Journal {
                     self.note_wait(job, &run);
                     self.remember(job, run.epoch)?;
                     return Ok(run);
+                }
+            } else if let (RunStatus::Leased { worker, .. }, Some(file)) = (&run.status, self.shared.get(&job)) {
+                // A process of this session took this very lease, and its time was up before it could say so.
+                let draft = Journal::draft_of(file, *worker);
+                if Journal::read_share(&draft).is_ok_and(|drafted| drafted == (job, run.epoch)) {
+                    let _ = fs::rename(draft, file);
                 }
             }
             // Another process of this session may have taken the lease again and be about to say so.
@@ -1209,6 +1223,7 @@ fn write_durably(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+    use std::os::unix::fs::PermissionsExt;
 
     fn args<T: serde::de::DeserializeOwned>(value: Value) -> T {
         serde_json::from_value(value).unwrap()
@@ -1248,21 +1263,48 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let mut journal = Journal::new(Store::try_from(&*dir).unwrap());
         journal.open(args(json!({ "key": "k", "goal": "g" }))).await.unwrap();
-        let (file, job) = (dir.join("share"), Handle::new(1, 1));
+        let (sessions, job) = (dir.join("sessions"), Handle::new(1, 1));
+        let file = sessions.join("s");
+        fs::create_dir(&sessions).unwrap();
         Journal::write_share(&file, job, 1).unwrap();
         journal.share(file.clone(), job);
         journal.store.local().sleep(LEASE_MS + 1).await;
-        // Nothing can be written there.
-        let draft = file.with_extension(format!("{}.tmp", std::process::id()));
-        fs::create_dir(&draft).unwrap();
+        let rights = |mode| fs::set_permissions(&sessions, fs::Permissions::from_mode(mode)).unwrap();
+        rights(0o500);
         assert!(matches!(journal.leased(job).await, Err(No::Down(_))));
-        fs::remove_dir(&draft).unwrap();
+        rights(0o700);
 
         let mut next = Journal::new(Store::try_from(&*dir).unwrap());
         next.share(file.clone(), job);
         assert_eq!(next.leased(job).await.unwrap().epoch, 2);
         assert_eq!(Journal::read_share(&file).unwrap(), (job, 2));
-        assert!(!draft.exists());
+        assert_eq!(fs::read_dir(&sessions).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The store carries out the claim of a hook whose time is up, or that is killed. Nobody writes that down.
+    #[tokio::test]
+    async fn a_session_knows_a_lease_that_it_took_without_saying_so() {
+        let dir = std::env::temp_dir().join(format!("kin-lease-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut journal = Journal::new(Store::try_from(&*dir).unwrap());
+        journal.open(args(json!({ "key": "k", "goal": "g" }))).await.unwrap();
+        let (file, job) = (dir.join("share"), Handle::new(1, 1));
+        Journal::write_share(&file, job, 1).unwrap();
+        journal.store.local().sleep(LEASE_MS + 1).await;
+        Journal::draft_share(&file, 7, job, 2).unwrap();
+        journal.store.claim_as(7, 1, Some(1), LEASE_MS).await.unwrap().unwrap();
+
+        let mut next = Journal::new(Store::try_from(&*dir).unwrap());
+        next.share(file.clone(), job);
+        assert_eq!(next.leased(job).await.unwrap().epoch, 2);
+        assert_eq!(Journal::read_share(&file).unwrap(), (job, 2));
+
+        // This time a stranger was quicker, so the same epoch is the stranger's.
+        journal.store.local().sleep(LEASE_MS + 1).await;
+        Journal::draft_share(&file, 8, job, 3).unwrap();
+        journal.store.claim_as(9, 1, Some(2), LEASE_MS).await.unwrap().unwrap();
+        assert_eq!(next.leased(job).await, Err(No::Taken));
         fs::remove_dir_all(&dir).unwrap();
     }
 

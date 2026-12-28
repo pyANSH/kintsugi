@@ -661,7 +661,8 @@ impl Hook<'_> {
             journal.share(self.files.job(), job);
             self.bring_lost(journal, job).await?;
             // Taking the job makes the handle in this file an old one. So first see whether there is room for another.
-            let room = Journal::draft_share(&self.files.job(), job, job.epoch).and_then(fs::remove_file);
+            let draft = Journal::draft_share(&self.files.job(), std::process::id().into(), job, job.epoch);
+            let room = draft.and_then(fs::remove_file);
             room.map_err(|e| No::Down(e.to_string()))?;
         }
         let (job, run, recap) = journal.adopt(key, goal.map(|g| ends_of(g, MAX_GOAL - 100)), true).await?;

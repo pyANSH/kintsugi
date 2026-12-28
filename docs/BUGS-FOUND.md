@@ -306,6 +306,10 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
   was resumed. The hook now makes sure that there is room before it takes the lease.
   [`a_session_does_not_take_its_job_from_itself_when_the_disk_is_full`,
   `a_session_that_goes_on_with_a_full_disk_keeps_its_job`]
+- **A session could stop itself because the store was slow.** If the time of a hook was up just after it had asked for a
+  new lease, the store still gave the lease, but the new epoch never came into the file of the session. The next hook
+  took it for the epoch of somebody else and ended the session. Now the lease has a name, and the hook writes the name
+  and the epoch down before it asks. [`a_session_knows_a_lease_that_it_took_without_saying_so`]
 - **The first long result of a job in a cluster was not safe from a power cut.** Such a result is a file in the folder
   `jobs/results`, and the journal names it. If `jobs` was new too, its name in the folder of the cluster got no fsync.
   The check for a forgotten fsync found it: in a debug build `kin mcp` panicked. We have not seen a file get lost.

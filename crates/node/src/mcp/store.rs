@@ -3,7 +3,7 @@ use crate::client::Client;
 use crate::cluster::{self, Home};
 use crate::local::{self, random, Closer, Local};
 use crate::Result;
-use kintsugi_core::engine::{Command, Epoch, Millis, Query, QueryReply, Reply, Run, RunId, RunStatus};
+use kintsugi_core::engine::{Command, Epoch, Millis, Query, QueryReply, Reply, Run, RunId, RunStatus, WorkerId};
 use std::path::{Path, PathBuf};
 
 /// Runs of the cluster to look through for open jobs, newest first.
@@ -127,10 +127,21 @@ impl Store {
     /// Takes the lease of this very run, from its present holder if there is one, and returns the run under its
     /// new epoch. `None` if it is not to be had: closed, waiting, unknown, or no longer at `epoch`, if given.
     pub async fn claim(&mut self, id: RunId, epoch: Option<Epoch>, lease_ms: Millis) -> Result<Option<Run>> {
+        self.claim_as(random()?, id, epoch, lease_ms).await
+    }
+
+    /// The same, with this name for the lease if nobody holds it now. Each lease needs a name of its own.
+    pub async fn claim_as(
+        &mut self,
+        name: WorkerId,
+        id: RunId,
+        epoch: Option<Epoch>,
+        lease_ms: Millis,
+    ) -> Result<Option<Run>> {
         loop {
             let worker = match self.run(id).await?.map(|run| run.status) {
                 Some(RunStatus::Leased { worker, .. }) => worker, // to the engine, the holder has restarted
-                Some(RunStatus::Ready) => random()?,
+                Some(RunStatus::Ready) => name,
                 _ => return Ok(None),
             };
             let reply = self.apply(Command::Claim { run: id, worker, epoch, lease_ms }).await?;
