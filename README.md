@@ -174,10 +174,10 @@ code, with tests of their own.
   tests found another 72. The last three do no harm, as far as we can tell.
 - **Real processes:** ten minutes of `kin torture` killed nodes 311 times and workers 160 times under load, and froze
   180 processes. The audit then matched all 1,075 payments and mails with the journals: none lost, none twice.
-- **Real Claude Code:** 96 jobs of four or eight steps that each append a line to a file, with the model Haiku 5.5. Some
-  ran undisturbed, the others were killed with `kill -9`: after a step, in the middle of one, or right after its effect.
-  In all of them each line was written exactly once. Earlier versions made mistakes here, which the guide describes.
-  The raw output is not in the repository.
+- **Real Claude Code:** 144 jobs of four or eight steps that each append a line to a file, with the model Haiku 5.5.
+  Some ran undisturbed, the others were killed with `kill -9`: after a step, in the middle of one, or right after its
+  effect. In all of them each line was written exactly once. Earlier versions made mistakes here, which the guide
+  describes. The raw output is not in the repository.
 
 [docs/BUGS-FOUND.md](docs/BUGS-FOUND.md) lists the bugs that we found in our own code. To repeat the tests:
 

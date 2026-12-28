@@ -234,25 +234,25 @@ the middle of a command before its effect, and right after its effect but before
 
 Haiku 5.5 with Claude Code 2.1.355 in December 2026, without a personal `CLAUDE.md`. *Price* weighs all tokens as the
 API does and counts them in thousands of fresh input tokens: output 5, cache write 2, cache read 0.1. A range is over
-six runs for `kin mcp` and `kin run`, and over two for the others.
+nine runs for `kin mcp` and `kin run`, and over two for the others.
 
 | Tiny | no crash: requests | input tokens | price | after a crash: requests | price | lines after a crash |
 |---|---|---|---|---|---|---|
 | `claude`, then the same prompt | 9 | 307k | 51 to 52 | 9 | 47 to 48 | 4 or 5 of 8 **twice**, every time |
 | `claude`, then `claude --continue` | the same | | | 6 to 7 | 26 to 32 | each once |
-| `kin mcp` | 20 to 22 | 758k to 850k | 118 to 132 | 12 to 21 | 82 to 151 | each once |
-| `kin run` | 9 | 304k to 305k | 47 | 4 to 12 | 31 to 68 | each once |
+| `kin mcp` | 20 to 22 | 758k to 850k | 114 to 132 | 12 to 21 | 82 to 151 | each once |
+| `kin run` | 9 | 304k to 305k | 47 to 48 | 4 to 12 | 31 to 71 | each once |
 
 | Heavy | no crash: requests | input tokens | price | after a crash: requests | price | lines after a crash |
 |---|---|---|---|---|---|---|
 | `claude`, then the same prompt | 9 | 434k to 435k | 114 to 116 | 6 to 9 | 102 to 116 | 2 or 3 of 4 **twice**, every time |
 | `claude`, then `claude --continue` | the same | | | 5 to 7 | 50 to 73 | each once |
-| `kin mcp` | 12 to 18 | 614k to 941k | 150 to 186 | 10 to 17 | 91 to 173 | each once |
-| `kin run` | 6 to 9 | 293k to 435k | 100 to 115 | 5 to 14 | 59 to 172 | each once |
+| `kin mcp` | 12 to 20 | 614k to 1,048k | 150 to 199 | 8 to 19 | 91 to 223 | each once |
+| `kin run` | 6 to 9 | 293k to 435k | 100 to 115 | 5 to 14 | 58 to 172 | each once |
 
 What this says:
 
-- All 96 jobs of `kin mcp` and `kin run` ended with each line exactly once, and closed. In one of them the script came
+- All 144 jobs of `kin mcp` and `kin run` ended with each line exactly once, and closed. In one of them the script came
   too late to kill the session.
 - Without a crash the hooks cost no request, and no more than runs differ by themselves. The exception is a session of
   `kin run` that ends without `JOB DONE`: it is asked once.
@@ -274,7 +274,7 @@ Earlier runs had more failures, and each led to a change:
 - After a crash Claude sent two commands in one message. The first was held back, the second ran, and the order was
   wrong. Claude saw it and asked for a person. Now whatever follows a call that is held back waits too.
 - With the tools, a session made up a key of its own, so there were two jobs for the same work. Once three lines were
-  done again. Now `job_open` asks before it starts a second job in a folder. In the runs above that was needed four
+  done again. Now `job_open` asks before it starts a second job in a folder. In the runs above that was needed six
   times, and each time Claude went on with the right job.
 - A session was told that four commands were finished, and ran them again as one chain. No call like that was in the
   journal, so it was not held back. Now the pieces of a command are compared.
