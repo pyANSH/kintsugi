@@ -307,8 +307,6 @@ struct World {
     script: Services,
     /// Accounts known to exist at the ledger.
     opened: BTreeSet<String>,
-    /// Claude Code has said that it uses the subscription.
-    login: bool,
 }
 
 /// Why the ledger gave no usable answer.
@@ -366,7 +364,6 @@ impl World {
             model,
             script: Services::new(Rng::new(random()?)),
             opened: BTreeSet::new(),
-            login: false,
         })
     }
 
@@ -480,12 +477,12 @@ impl World {
         let asked = timeout(MODEL_TIMEOUT, async {
             match self.provider {
                 Provider::Claude => {
-                    // The answer to a question does not tell who paid for it, so this has to be clear before.
-                    if !self.login && !check_login(claude_program()?).await? {
+                    // The answer to a question does not tell who paid for it, so this has to be clear before. A person
+                    // can log in with something else at any time.
+                    if !check_login(claude_program()?).await? {
                         let why = "`claude auth status` did not say which login it uses, so nothing was asked";
                         return Err(format!("{why}. Is claude installed and up to date?").into());
                     }
-                    self.login = true;
                     claude(self.model.as_deref(), &prompt, &schema).await
                 }
                 _ => ollama(&self.http, self.model.as_deref(), &prompt, &schema).await,

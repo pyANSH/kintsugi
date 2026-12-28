@@ -183,14 +183,16 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
 - **A worker with `--provider claude` could bill a cloud account.** It took two names of keys out of the environment of
   `claude`, `kin run` took more, and its hook looked for a third set. So `CLAUDE_CODE_USE_BEDROCK` and
   `ANTHROPIC_BASE_URL` reached the `claude` of the worker, and a gateway in the settings of a project got past the hook,
-  which on the other hand stopped a session for `CLAUDE_CODE_USE_POWERSHELL_TOOL`. There is one list now, and before its
-  first question a worker asks `claude` which login it would use, as `kin run` does.
+  which on the other hand stopped a session for `CLAUDE_CODE_USE_POWERSHELL_TOOL`. There is one list now, and a worker
+  asks `claude` which login it would use before it gives it a question, as `kin run` does before a session.
   [`a_worker_with_claude_uses_the_subscription_or_nothing`, `kin_run_starts_nothing_that_is_not_the_subscription`,
   `what_costs_money_is_told_from_what_sounds_like_it`]
 - **That question had no answer sometimes, and the worker went on.** If `claude auth status` took more than 20 s or was
   an unknown command, the worker took the login for a subscription, for as long as it lived. `kin run` may do so, since
   its session then says whether it uses an API key. The answer to a single question does not say that. The worker now
-  asks nothing until it knows, and its step says why. [`a_worker_with_claude_uses_the_subscription_or_nothing`]
+  asks nothing until it knows, and its step says why. It also looks before every question and not only before the first
+  one, since a person can log in with something else meanwhile.
+  [`a_worker_with_claude_uses_the_subscription_or_nothing`]
 - **Another user could send the login of that worker elsewhere.** The worker started `claude` in the shared temporary
   folder, and Claude Code takes settings from the folder it is in, with `--safe-mode` too. A file
   `/tmp/.claude/settings.json` with an `ANTHROPIC_BASE_URL` was enough: a request with the key of the test went to that

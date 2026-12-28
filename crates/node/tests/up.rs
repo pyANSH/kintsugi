@@ -488,21 +488,21 @@ fn a_reader_who_is_gone_does_not_end_what_runs_long() {
     assert!(running.0.iter_mut().all(|child| child.try_wait().unwrap().is_none()));
 }
 
-/// `kin worker --provider claude`, with a stand-in for `claude` that notes its environment and its folder. Without a
-/// `login` it does not know the question.
-fn worker_with_claude(place: &Place, login: &str) -> Strays {
+/// `kin worker --provider claude`, with a stand-in for `claude` that notes its environment and its folder. Its login is
+/// in the file `login`. Without that it does not know the question.
+fn worker_with_claude(place: &Place) -> Strays {
     let bin = place.0 .0.join("bin");
     fs::create_dir_all(&bin).unwrap();
     let script = r#"#!/bin/sh
         case "$*" in *'auth status')
-            [ -n "$LOGIN" ] || { echo "error: unknown command 'auth'"; exit 1; }
-            echo x >> "$NOTES/logins"; echo "{\"authMethod\":\"$LOGIN\",\"apiProvider\":\"firstParty\"}"; exit;; esac
+            login=$(cat "$NOTES/login") || { echo "error: unknown command 'auth'"; exit 1; }
+            echo "{\"authMethod\":\"$login\",\"apiProvider\":\"firstParty\"}"; exit;; esac
         cat > "$NOTES/prompt"; env > "$NOTES/env"; stat -c '%a %n' "$PWD" > "$NOTES/folder"
         echo '{"is_error":false,"structured_output":{"text":"t","topics":["a","b","c"]},"usage":{}}'"#;
     fs::write(bin.join("claude"), script).unwrap();
     fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
     let mut worker = place.command(&["worker", "1", "--provider=claude"]);
-    worker.env("PATH", format!("{}:/usr/bin:/bin", bin.display())).env("NOTES", &place.0 .0).env("LOGIN", login);
+    worker.env("PATH", format!("{}:/usr/bin:/bin", bin.display())).env("NOTES", &place.0 .0);
     worker.env("TMPDIR", &place.0 .0).env_remove("XDG_RUNTIME_DIR");
     worker.env("ANTHROPIC_API_KEY", "k").env("ANTHROPIC_BASE_URL", "http://gateway");
     worker.env("CLAUDE_CODE_USE_BEDROCK", "1").env("ANTHROPIC_DEFAULT_HAIKU_MODEL", "mine");
@@ -513,7 +513,9 @@ fn worker_with_claude(place: &Place, login: &str) -> Strays {
 fn a_worker_with_claude_uses_the_subscription_or_nothing() {
     let place = Place::up("subscription", 1, 0);
     let note = |name: &str| fs::read_to_string(place.0 .0.join(name)).unwrap_or_default();
-    let working = worker_with_claude(&place, "claude.ai");
+    let log_in = |with: &str| fs::write(place.0 .0.join("login"), with).unwrap();
+    log_in("claude.ai");
+    let _worker = worker_with_claude(&place);
     let (fine, text) = place.kin(&["submit", "research", "--wait"]);
     assert!(fine, "{text}");
     let env = note("env");
@@ -521,22 +523,20 @@ fn a_worker_with_claude_uses_the_subscription_or_nothing() {
     for name in ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK"] {
         assert!(!env.contains(name), "{name}");
     }
-    assert_eq!(note("logins"), "x\n", "one look at the login is enough");
     // Claude Code takes settings from the folder it is in, and those can send the login to somebody else.
     let folder = note("folder");
     assert!(folder.starts_with("700 ") && folder.contains("/kintsugi-"), "{folder}");
-    drop(working);
 
+    // Somebody logs in with something else while the worker runs.
     fs::remove_file(place.0 .0.join("prompt")).unwrap();
-    let refused = worker_with_claude(&place, "api_key");
+    log_in("api_key");
     let (fine, text) = place.kin(&["submit", "research", "--key=refused"]);
     assert!(fine, "{text}");
     until("the reason", || place.kin(&["show", "--key", "refused"]).1.contains("would bill an API key"));
     assert_eq!(note("prompt"), "");
-    drop(refused);
 
     // Unlike a session of `kin run`, the answer to a single question does not tell who paid for it.
-    let _unsure = worker_with_claude(&place, "");
+    fs::remove_file(place.0 .0.join("login")).unwrap();
     let (fine, text) = place.kin(&["submit", "research", "--key=unsure"]);
     assert!(fine, "{text}");
     until("the reason", || {
