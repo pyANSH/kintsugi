@@ -447,17 +447,17 @@ fn same_login(args: &Args, settings: &Path, options: &[OsString]) -> Command {
 
 /// `Err` if this `claude` says that it would not use a subscription. Its settings can name a key or a cloud too. It
 /// does not look into those of the project here, nor tell the token of a gateway from that of a subscription: the hook
-/// does that. This makes no request.
-pub async fn check_login(mut command: Command) -> Result<()> {
+/// does that. This makes no request. False: it did not say, and somebody else has to find out.
+pub async fn check_login(mut command: Command) -> Result<bool> {
     command.args(["auth", "status"]).stdin(Stdio::null()).stderr(Stdio::null());
     // Another version may not know the command. Then the session itself has to tell.
-    let Ok(Ok(out)) = timeout(Duration::from_secs(20), command.output()).await else { return Ok(()) };
-    let Ok(login) = serde_json::from_slice::<Value>(&out.stdout) else { return Ok(()) };
+    let Ok(Ok(out)) = timeout(Duration::from_secs(20), command.output()).await else { return Ok(false) };
+    let Ok(login) = serde_json::from_slice::<Value>(&out.stdout) else { return Ok(false) };
     let provider = login["apiProvider"].as_str().unwrap_or("firstParty");
     let who = match login["authMethod"].as_str().unwrap_or_default() {
         _ if provider != "firstParty" => provider.to_owned(),
         "api_key" | "api_key_helper" => format!("an API key ({})", login["apiKeySource"].as_str().unwrap_or("unknown")),
-        _ => return Ok(()),
+        _ => return Ok(true),
     };
     Err(would_bill(&who))
 }

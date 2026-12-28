@@ -480,10 +480,12 @@ impl World {
         let asked = timeout(MODEL_TIMEOUT, async {
             match self.provider {
                 Provider::Claude => {
-                    if !self.login {
-                        check_login(claude_program()?).await?;
-                        self.login = true;
+                    // The answer to a question does not tell who paid for it, so this has to be clear before.
+                    if !self.login && !check_login(claude_program()?).await? {
+                        let why = "`claude auth status` did not say which login it uses, so nothing was asked";
+                        return Err(format!("{why}. Is claude installed and up to date?").into());
                     }
+                    self.login = true;
                     claude(self.model.as_deref(), &prompt, &schema).await
                 }
                 _ => ollama(&self.http, self.model.as_deref(), &prompt, &schema).await,
