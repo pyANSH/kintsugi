@@ -25,7 +25,7 @@
 use crate::cluster::{vitality, Home};
 use crate::crc::crc32c;
 use crate::local::{ctrl_z, own_folder, private_dir};
-use crate::mcp::effects::{ends_of, Call, BACKGROUND};
+use crate::mcp::effects::{ends_of, Call, BACKGROUND, UNKNOWN};
 use crate::mcp::journal::{check_name, clip, Handle, Journal, No, Plan, MAX_GOAL};
 use crate::mcp::store::{Place, Store};
 use kintsugi_core::engine::Run;
@@ -245,19 +245,22 @@ impl SessionFiles {
         }
     }
 
-    /// How calls ended that the journal could not be told of. Its disk may be full, so this is elsewhere if possible.
-    fn lost(&self) -> PathBuf {
-        own_folder().unwrap_or(self.dir.clone()).join(format!("kin-hook-{}.lost", self.id))
+    /// How a call ended that the journal could not be told of. Its disk may be full, so this is elsewhere if possible.
+    /// If that disk is full too, there is a file without all of its text, which at least says that nobody knows.
+    fn lost(&self, call: &str) -> PathBuf {
+        let name = format!("kin-hook-{}.{:08x}.lost", self.id, crc32c(0, call.as_bytes()));
+        own_folder().unwrap_or(self.dir.clone()).join(name)
     }
 
-    fn add_to_lost(&self, end: &End) -> io::Result<()> {
-        let mut file = File::options().create(true).append(true).open(self.lost())?;
-        file.write_all(format!("{}\n", serde_json::to_string(end)?).as_bytes())
-    }
-
+    /// All that can be read of these files.
     fn read_lost(&self) -> Vec<End> {
-        let text = fs::read_to_string(self.lost()).unwrap_or_default();
-        text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect()
+        let beginning = format!("kin-hook-{}.", self.id);
+        let files = fs::read_dir(own_folder().unwrap_or(self.dir.clone())).into_iter().flatten().flatten();
+        let ours = files.filter(|file| {
+            let name = file.file_name();
+            name.to_str().is_some_and(|name| name.starts_with(&beginning) && name.ends_with(".lost"))
+        });
+        ours.filter_map(|file| serde_json::from_slice(&fs::read(file.path()).ok()?).ok()).collect()
     }
 
     /// Exists from the moment a call is held back until the message it came in is dealt with. The main conversation
@@ -585,13 +588,19 @@ impl Hook<'_> {
             "PostToolBatch" => {
                 let calls = self.event["tool_calls"].as_array().into_iter().flatten().filter(|c| self.concerns(c));
                 let left = calls.map(|c| {
-                    let why = shown(&c["tool_response"]);
-                    (c["tool_use_id"].as_str().unwrap_or_default().to_owned(), Err(format!("did not finish: {why}")))
+                    let id = c["tool_use_id"].as_str().unwrap_or_default();
+                    let why = match self.files.lost(id).exists() {
+                        true => UNKNOWN.to_owned(),
+                        false => format!("did not finish: {}", shown(&c["tool_response"])),
+                    };
+                    (id.to_owned(), Err(why))
                 });
                 // The event does not say which of them succeeded, so what is known of them comes first.
                 let mut ends = self.files.read_lost();
                 ends.extend(left);
-                self.record(&mut journal, &ends).await
+                self.record(&mut journal, &ends).await?;
+                self.forget_lost(&ends);
+                Ok(None)
             }
             "SessionStart" if event("source") == "compact" => {
                 let Ok((job, _)) = Journal::read_share(&self.files.job()) else { return Ok(None) };
@@ -649,6 +658,10 @@ impl Hook<'_> {
         // A session that goes on, with `claude --continue`, knows its own job from that of a stranger.
         if let Ok((job, _)) = Journal::read_share(&self.files.job()) {
             journal.share(self.files.job(), job);
+            self.bring_lost(journal, job).await?;
+            // Taking the job makes the handle in this file an old one. So first see whether there is room for another.
+            let room = Journal::draft_share(&self.files.job(), job, job.epoch).and_then(fs::remove_file);
+            room.map_err(|e| No::Down(e.to_string()))?;
         }
         let (job, run, recap) = journal.adopt(key, goal.map(|g| ends_of(g, MAX_GOAL - 100)), true).await?;
         self.files.assign(job).map_err(|e| No::Down(e.to_string()))?;
@@ -661,11 +674,32 @@ impl Hook<'_> {
         (self.event["tool_use_id"].as_str().unwrap_or_default().to_owned(), outcome(self.event))
     }
 
-    /// If this event is the end of a call and the journal cannot be told, it is told at the end of a later batch.
+    /// If this event is the end of a call and the journal cannot be told, a later event tells it.
     fn keep_end(&self) {
         if ["PostToolUse", "PostToolUseFailure"].map(Value::from).contains(&self.event["hook_event_name"]) {
-            let _ = self.files.add_to_lost(&self.end());
+            let end = self.end();
+            let _ = fs::write(self.files.lost(&end.0), json!(end).to_string());
         }
+    }
+
+    /// Before the open actions of the job are given up as unknown.
+    async fn bring_lost(&self, journal: &mut Journal, job: Handle) -> Result<(), No> {
+        let ends = self.files.read_lost();
+        if ends.is_empty() {
+            return Ok(());
+        }
+        match journal.after(job, &ends).await {
+            Err(why @ No::Down(_)) => Err(why),
+            // Told, or the job is not ours any more.
+            _ => {
+                self.forget_lost(&ends);
+                Ok(())
+            }
+        }
+    }
+
+    fn forget_lost(&self, ends: &[End]) {
+        ends.iter().for_each(|(id, _)| drop(fs::remove_file(self.files.lost(id))));
     }
 
     async fn record(&self, journal: &mut Journal, outcomes: &[End]) -> Result<Option<Value>, No> {
@@ -680,6 +714,7 @@ impl Hook<'_> {
         let last = self.event["last_assistant_message"].as_str().unwrap_or_default();
         if let Some(result) = verdict(last) {
             journal.share(self.files.job(), job);
+            self.bring_lost(journal, job).await?;
             let closed = match self.args.unattended {
                 true => journal.complete(job, result).await,
                 false => journal.said_done(job, result).await,

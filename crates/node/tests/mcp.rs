@@ -984,6 +984,85 @@ fn an_action_whose_end_got_lost_has_not_failed() {
     has(denied(&next.before("d", "send a"), false), &["succeeded already"]);
 }
 
+/// The disk of the journal is full, and so is that of the temporary folder. A success must not pass for a failure then,
+/// which the next session may repeat.
+#[test]
+fn an_action_whose_end_could_be_kept_nowhere_is_in_doubt() {
+    let dir = Folder::new();
+    let hooks = Hooks { dir: &dir.0, id: "s", options: &[] };
+    let mut holder = Session::start(&dir.0);
+    has(holder.call("jobs", json!({})).unwrap(), &["No open jobs"]);
+    hooks.prompt("g");
+    assert_eq!(hooks.before("a", "send a"), Value::Null);
+    assert_eq!(hooks.before("b", "send b"), Value::Null);
+    let crc = |id: &str| kintsugi_node::crc::crc32c(0, id.as_bytes());
+    let own = own_folder(&dir.0);
+    let full = own.join(format!("kin-hook-{}.{:08x}.lost", session("s"), crc("a")));
+    // The file is there, but nothing gets into it.
+    fs::create_dir(&full).unwrap();
+    signal(holder.kin.id(), "-STOP");
+    let sent = |id: &str| {
+        let mut call = call(id, &format!("send {id}"));
+        call["tool_response"] = "sent".into();
+        call
+    };
+    hooks.send("PostToolUse", sent("a"));
+    hooks.send("PostToolUse", sent("b"));
+    signal(holder.kin.id(), "-CONT");
+    fs::remove_file(own.join(format!("kin-hook-{}.away", session("s")))).unwrap();
+    hooks.send("PostToolBatch", json!({ "tool_calls": [sent("a"), sent("b")] }));
+    let left: Vec<_> = fs::read_dir(own).unwrap().map(|entry| entry.unwrap().path()).collect();
+    assert_eq!(left, [full], "what is told is not needed any more");
+
+    let next = Hooks { id: "s2", ..hooks };
+    let recap = context(&next.send("SessionStart", json!({ "source": "startup" })));
+    let (finished, doubt) = recap.split_once("IN DOUBT").unwrap();
+    assert!(finished.contains("send b  # call b: sent") && doubt.contains("send a  # call a"), "{recap}");
+    has(denied(&next.before("c", "send a"), false), &["Look first"]);
+}
+
+/// It would raise the epoch, could not note its new handle, and would then stop itself as if somebody else had the job.
+#[test]
+fn a_session_that_goes_on_with_a_full_disk_keeps_its_job() {
+    let dir = Folder::new();
+    let hooks = Hooks { dir: &dir.0, id: "s", options: &[] };
+    hooks.prompt("g");
+    hooks.run("a", "send a", "");
+    let sessions = dir.0.join("sessions");
+    let rights = |mode| fs::set_permissions(&sessions, fs::Permissions::from_mode(mode)).unwrap();
+    rights(0o500);
+    hooks.send("SessionStart", json!({ "source": "resume" }));
+    rights(0o700);
+    let away = own_folder(&dir.0).join(format!("kin-hook-{}.away", session("s")));
+    let _ = fs::remove_file(away);
+    hooks.run("b", "send b", "");
+}
+
+/// The session goes on, or calls the job done, before another message could bring the end.
+#[test]
+fn an_end_that_was_kept_counts_before_an_action_is_given_up_as_unknown() {
+    for source in ["resume", "compact"] {
+        let dir = Folder::new();
+        let hooks = Hooks { dir: &dir.0, id: "s", options: &[] };
+        let mut holder = Session::start(&dir.0);
+        has(holder.call("jobs", json!({})).unwrap(), &["No open jobs"]);
+        hooks.prompt("g");
+        assert_eq!(hooks.before("a", "send a"), Value::Null);
+        signal(holder.kin.id(), "-STOP");
+        let mut end = call("a", "send a");
+        end["tool_response"] = json!({ "stdout": "sent, id 7", "stderr": "", "interrupted": false });
+        hooks.send("PostToolUse", end);
+        signal(holder.kin.id(), "-CONT");
+        fs::remove_file(own_folder(&dir.0).join(format!("kin-hook-{}.away", session("s")))).unwrap();
+        if source == "compact" {
+            hooks.send("Stop", json!({ "last_assistant_message": "All sent.\nJOB DONE" }));
+        }
+        let recap = context(&hooks.send("SessionStart", json!({ "source": source })));
+        has(&recap, &["send a  # call a: sent, id 7"]);
+        assert!(!recap.contains("IN DOUBT"), "{recap}");
+    }
+}
+
 /// What `kin` keeps outside the data folder, if this is the temporary folder.
 fn own_folder(temporary: &Path) -> PathBuf {
     temporary.join(format!("kintsugi-{}", fs::metadata(temporary).unwrap().uid()))

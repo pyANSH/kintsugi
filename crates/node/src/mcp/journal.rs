@@ -824,9 +824,15 @@ impl Journal {
 
     /// Writes the file that [`Journal::share`] needs.
     pub fn write_share(file: &Path, job: Handle, epoch: Epoch) -> io::Result<()> {
+        fs::rename(Journal::draft_share(file, job, epoch)?, file)
+    }
+
+    /// The half of that which needs room on the disk. To the rest of the session an epoch that is not in the file is
+    /// that of a stranger. So this comes before anything that raises the epoch.
+    pub fn draft_share(file: &Path, job: Handle, epoch: Epoch) -> io::Result<PathBuf> {
         let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
         fs::write(&tmp, format!("{job} {epoch}"))?;
-        fs::rename(&tmp, file)
+        Ok(tmp)
     }
 
     /// The job of a session, and its epoch now.
@@ -868,7 +874,14 @@ impl Journal {
                 }
                 let run = match run.status {
                     RunStatus::Ready => {
-                        self.store.claim(run.id, Some(epoch), self.lease_ms).await.map_err(down)?
+                        let file = self.shared.get(&job).cloned();
+                        let draft = file.as_ref().map(|file| Journal::draft_share(file, job, epoch + 1));
+                        let draft = draft.transpose().map_err(down)?;
+                        let run = self.store.claim(run.id, Some(epoch), self.lease_ms).await.map_err(down)?;
+                        if let (Some(draft), Some(file)) = (draft, file) {
+                            let _ = if run.is_some() { fs::rename(draft, file) } else { fs::remove_file(draft) };
+                        }
+                        run
                     }
                     _ => Some(run),
                 };
@@ -1224,6 +1237,32 @@ mod tests {
         assert!(other.open(args(json!({ "key": "k" }))).await.unwrap().contains("2 repeatable: repeatable"));
         let late = json!({ "job": "1.1", "name": "late", "input": "x" });
         assert_eq!(journal.begin(args(late)).await.unwrap_err(), No::Taken);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// With a full disk nobody can write down the epoch of a new lease. Then the next process of the same session must
+    /// not find one, or it stops the session as if somebody else had the job.
+    #[tokio::test]
+    async fn a_session_does_not_take_its_job_from_itself_when_the_disk_is_full() {
+        let dir = std::env::temp_dir().join(format!("kin-share-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut journal = Journal::new(Store::try_from(&*dir).unwrap());
+        journal.open(args(json!({ "key": "k", "goal": "g" }))).await.unwrap();
+        let (file, job) = (dir.join("share"), Handle::new(1, 1));
+        Journal::write_share(&file, job, 1).unwrap();
+        journal.share(file.clone(), job);
+        journal.store.local().sleep(LEASE_MS + 1).await;
+        // Nothing can be written there.
+        let draft = file.with_extension(format!("{}.tmp", std::process::id()));
+        fs::create_dir(&draft).unwrap();
+        assert!(matches!(journal.leased(job).await, Err(No::Down(_))));
+        fs::remove_dir(&draft).unwrap();
+
+        let mut next = Journal::new(Store::try_from(&*dir).unwrap());
+        next.share(file.clone(), job);
+        assert_eq!(next.leased(job).await.unwrap().epoch, 2);
+        assert_eq!(Journal::read_share(&file).unwrap(), (job, 2));
+        assert!(!draft.exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 

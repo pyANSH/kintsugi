@@ -287,6 +287,21 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
 - **A job with the key `job 2, lane 1` was taken for a part of job 2.** Actions side by side go to runs with such keys.
   The first one in job 2 took the other job from its session, for a year. Such a key is now refused.
   [`a_job_cannot_have_the_key_of_a_lane`]
+- **An action could still be recorded as failed on a full disk.** The file with the ends that the journal did not take
+  was in the temporary folder, which is often on the same disk. An end that did not fit was lost, and a half line took
+  the next end with it. If the disk had room again before the message was through, both actions were recorded as failed,
+  and the next session was allowed to repeat them. Now each end has a file of its own. If the file is there without its
+  text, the action is in doubt. The file is deleted when the journal has been told.
+  [`an_action_whose_end_could_be_kept_nowhere_is_in_doubt`]
+- **An end that had been kept was not looked at.** Only the end of a later message brought it. If the session was
+  resumed before that, or said that the job is done, the action was recorded as one that nobody knows the outcome of.
+  [`an_end_that_was_kept_counts_before_an_action_is_given_up_as_unknown`]
+- **A session stopped itself on a full disk.** After a minute without an action, the next hook takes the lease again and
+  writes the new epoch into the file of the session. If only that failed, every later hook found an epoch that it did
+  not know, and ended the session with "Another session has taken over this job". The same happened to a session that
+  was resumed. The hook now makes sure that there is room before it takes the lease.
+  [`a_session_does_not_take_its_job_from_itself_when_the_disk_is_full`,
+  `a_session_that_goes_on_with_a_full_disk_keeps_its_job`]
 - **The first long result of a job in a cluster was not safe from a power cut.** Such a result is a file in the folder
   `jobs/results`, and the journal names it. If `jobs` was new too, its name in the folder of the cluster got no fsync.
   The check for a forgotten fsync found it: in a debug build `kin mcp` panicked. We have not seen a file get lost.
