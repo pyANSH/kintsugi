@@ -605,6 +605,8 @@ fn kin_run_brings_an_answer_to_the_next_session_once() {
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     });
     let read = |name: &str, n: u32| fs::read_to_string(dir.0.join(format!("{name}{n}"))).unwrap();
+    // Without these words Claude began the goal again, and lost the answer.
+    has(read("prompt", 2), &["counts for the goal: do not begin again", "Before any other action, call job_wait"]);
     for (n, request, answered) in [(2, 0, "yes"), (3, 0, "yes"), (4, 1, "no")] {
         has(read("prompt", n), &[&format!("approve:{request}, has been answered"), "only once"]);
         let said = read("said", n);

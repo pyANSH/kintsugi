@@ -927,8 +927,8 @@ impl Journal {
             let _ = match request(step) {
                 Some(name) => writeln!(
                     text,
-                    "The last request for approval, {name}, has been answered. To read the answer, call job_wait for \
-                     approval, which gives it only once."
+                    "The last request for approval, {name}, has been answered. Before any other action, call job_wait \
+                     for approval: it gives you the answer, only once, and not after another action."
                 ),
                 None => writeln!(
                     text,

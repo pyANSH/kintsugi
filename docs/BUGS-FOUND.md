@@ -262,6 +262,12 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
 - **A command that was to be held back could run.** The hook made a file, so that the rest of the message waits too. If
   it could not make that file, it reported a broken journal and let the command go. Now the command is held back in any
   case. [`a_call_is_held_back_even_if_that_cannot_be_noted`]
+- **Claude began a job again after an approval.** The first session had done step a and asked for a yes to step b, and
+  died. The next one was told that a is finished and that the answer is there. In a test with Haiku 5.5 it did a again:
+  it was held back, sent it once more, and by then the answer no longer counted, so the person was asked twice. The
+  texts now say that what is finished counts for the goal, and that the answer comes before any other action. After
+  that it went right in the one time that we repeated it. This is a model, so it is no proof.
+  [`kin_run_brings_an_answer_to_the_next_session_once`]
 - **A key that begins with a dash blocked the whole session.** `kin hook --key=-x --settings` printed settings with
   which the hook could not start, and Claude Code takes that for a no to every prompt and call. The value is now joined
   to its option. A key that no job can have is refused at once. [`a_key_that_looks_like_an_option_works`]

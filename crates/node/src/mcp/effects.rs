@@ -478,8 +478,9 @@ fn hold_back<'a>(call: &Call, by: &str, runs: impl Iterator<Item = &'a Run>) -> 
     }
     let result = result(finished?);
     Some(format!(
-        "Held back once: this very call succeeded already in an earlier session of this job.{result} If it is done \
-         with that, go on. If it is meant to run again, as a test or a deployment is, send it again and it will run."
+        "Held back once: this very call succeeded already in an earlier session of this job.{result} It \
+         counts for the goal, so go on with what comes after it. Only if the goal needs it one more time, as with a \
+         test or a deployment, send it again and it will run."
     ))
 }
 

@@ -384,7 +384,10 @@ fn prompt(key: &str, goal: &str, recap: Option<&str>) -> String {
         hook::CLOSING
     );
     if let Some(recap) = recap {
-        text.push_str("\n\nAn earlier session worked on this job and ended before it was done. Go on from here.\n");
+        text.push_str(
+            "\n\nAn earlier session worked on this job and ended before it was done. What it finished counts for the \
+             goal: do not begin again, but go on from here.\n",
+        );
         text.push_str(recap.trim_end());
     }
     text
