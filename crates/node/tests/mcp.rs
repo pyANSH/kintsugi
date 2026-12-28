@@ -547,6 +547,41 @@ fn an_answer_is_not_lost_when_the_person_says_so_in_the_chat() {
     has(tools.call("job_wait", approval("1.1")).unwrap(), &["Waiting for a person", "approve:3"]);
 }
 
+/// While a job waits, nobody has a lease on it, so its epoch stays. Two sessions must still not get the same handle.
+#[test]
+fn a_session_that_comes_while_the_job_waits_is_not_taken_for_the_last_one() {
+    let dir = Folder::new();
+    let handle = |id: &str| {
+        let share = fs::read_to_string(dir.0.join("sessions").join(id)).unwrap();
+        share.split(' ').next().unwrap().to_owned()
+    };
+    let first = Hooks { dir: &dir.0, id: "s1", options: &[] };
+    first.prompt("send all");
+    first.run("t0", "send 0", "id 7");
+    let mut tools = Session::start(&dir.0);
+    has(tools.call("job_wait", approval("1.1")).unwrap(), &["approve:1"]);
+    tools.kill();
+
+    // One after the other, since it is up to the system which of their files `kin mcp` finds first.
+    for id in ["s2", "s3", "s4"] {
+        let next = Hooks { id, ..first };
+        has(context(&next.send("SessionStart", json!({ "source": "startup" }))), &["send 0", "Waiting for a person"]);
+    }
+    let mut all: Vec<String> = ["s1", "s2", "s3", "s4"].map(|id| handle(&session(id))).into();
+    let third = Hooks { id: "s3", ..first };
+    let mut tools = Session::start(&dir.0);
+    answer(&dir.0, 1, "yes");
+    let job = handle(&session("s3"));
+    has(tools.call("job_wait", approval(&job)).unwrap(), &["answered: yes", "approve:1 only"]);
+    // It has not seen that this was done, so it is asked, and then it goes on.
+    has(denied(&third.before("t1", "send 0"), false), &["succeeded already", "id 7"]);
+    third.send("PostToolBatch", json!({ "tool_calls": [call("t1", "send 0")] }));
+    third.run("t2", "send 1", "");
+    has(denied(&Hooks { id: "s4", ..first }.before("t3", "send 2"), true), &["taken over"]);
+    all.dedup();
+    assert_eq!(all.len(), 4, "{all:?}");
+}
+
 #[test]
 fn kin_run_brings_an_answer_to_the_next_session_once() {
     let dir = Folder::new();
@@ -577,6 +612,11 @@ fn kin_run_brings_an_answer_to_the_next_session_once() {
         assert_eq!(said.matches(&format!("answered: {answered}")).count(), 1, "{said}");
     }
     has(read("said", 3), &["Waiting for a person", "1 approve:1 yes"]);
+}
+
+/// What the files of a session are called if its job is `k`.
+fn session(id: &str) -> String {
+    format!("{id}-{:08x}", kintsugi_node::crc::crc32c(0, b"k"))
 }
 
 /// The job of the only session, as `Hooks` name its file.
@@ -1504,13 +1544,16 @@ fn after_an_approval_a_session_that_has_the_job_open_goes_first() {
         let driver = scope.spawn(|| kin_run_with(&dir.0, &[], asks));
         let mut chat = Session::start(&dir.0);
         until("the wait", || chat.call("jobs", json!({})).unwrap().contains("`k`: waiting"));
-        has(chat.resume("k"), &["Job 1.1 resumed", "Waiting for a person"]);
+        let said = chat.resume("k");
+        has(&said, &["Job 1.1-", "Waiting for a person"]);
+        // Not that of the session before it, which had this epoch too.
+        let job = said.split(' ').nth(1).unwrap();
         let answer = Command::new(KIN).args(["signal", "--data"]).arg(&dir.0).args(["1", "approve:0", "yes"]).output();
         assert!(answer.unwrap().status.success());
         std::thread::sleep(Duration::from_secs(5));
-        assert_eq!(chat.begin("1.1", "deploy", "once"), "Go: step 1.");
-        has(chat.end("1.1", 1, "deployed"), &["Recorded."]);
-        chat.call("job_close", json!({ "job": "1.1", "result": "by the chat" })).unwrap();
+        assert_eq!(chat.begin(job, "deploy", "once"), "Go: step 1.");
+        has(chat.end(job, 1, "deployed"), &["Recorded."]);
+        chat.call("job_close", json!({ "job": job, "result": "by the chat" })).unwrap();
         assert_eq!(driver.join().unwrap().stdout, b"by the chat\n");
     });
     assert_eq!(fs::read_to_string(dir.0.join("calls")).unwrap(), "x\n");

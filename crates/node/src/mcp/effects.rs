@@ -309,7 +309,7 @@ impl Journal {
             let Some(step) = open_step(run) else { continue };
             let Some(effect) = Effect::of(step) else { continue };
             if let Some((_, result)) = outcomes.iter().find(|(id, _)| *id == effect.id) {
-                let handle = if n == 0 { job } else { Handle { run: run.id, epoch: run.epoch } };
+                let handle = if n == 0 { job } else { Handle::new(run.id, run.epoch) };
                 self.record(handle, step.seq, result.clone()).await?;
                 left -= 1;
             }

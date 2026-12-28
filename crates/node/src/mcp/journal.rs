@@ -133,13 +133,26 @@ impl Plan {
 pub struct Handle {
     pub run: RunId,
     pub epoch: Epoch,
+    /// Nobody has a lease on a job that waits, so its epoch stays the same whoever opens it. Then this tells the
+    /// sessions apart. Mostly 0, which is not written.
+    guest: u16,
+}
+
+impl Handle {
+    pub fn new(run: RunId, epoch: Epoch) -> Handle {
+        Handle { run, epoch, guest: 0 }
+    }
 }
 
 impl FromStr for Handle {
     type Err = &'static str;
 
     fn from_str(text: &str) -> Result<Handle, &'static str> {
-        let parse = |(run, epoch): (&str, &str)| Some(Handle { run: run.parse().ok()?, epoch: epoch.parse().ok()? });
+        let parse = |(run, epoch): (&str, &str)| {
+            let (epoch, guest) = epoch.split_once('-').unwrap_or((epoch, "0"));
+            let guest = u16::from_str_radix(guest, 16).ok()?;
+            Some(Handle { run: run.parse().ok()?, epoch: epoch.parse().ok()?, guest })
+        };
         let handle = text.trim().split_once('.').and_then(parse);
         handle.ok_or("`job` must be the handle that job_open returned, like \"3.1\"")
     }
@@ -154,7 +167,11 @@ impl<'de> Deserialize<'de> for Handle {
 
 impl fmt::Display for Handle {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{}.{}", self.run, self.epoch)
+        write!(f, "{}.{}", self.run, self.epoch)?;
+        match self.guest {
+            0 => Ok(()),
+            guest => write!(f, "-{guest:x}"),
+        }
     }
 }
 
@@ -376,7 +393,7 @@ impl Journal {
         let Some(result) = result else { return Ok(Some(run)) };
         // `None`: somebody else did just that.
         if let Some(run) = self.store.claim(run.id, None, self.lease_ms).await.map_err(down)? {
-            let job = Handle { run: run.id, epoch: run.epoch };
+            let job = Handle::new(run.id, run.epoch);
             self.held.insert(job, run.epoch);
             self.complete(job, result).await?;
             self.held.remove(&job);
@@ -436,7 +453,14 @@ impl Journal {
             // Nobody has a lease on a job that waits.
             None => self.store.run(run.id).await.map_err(down)?.ok_or(GONE)?,
         };
-        let job = Handle { run: run.id, epoch: run.epoch };
+        let mut job = Handle::new(run.id, run.epoch);
+        if run.status == RunStatus::Waiting {
+            let own = self.held.iter().find(|(own, epoch)| own.run == run.id && **epoch == run.epoch);
+            job = match own {
+                Some((own, _)) => *own,
+                None => Handle { guest: (local::random().map_err(down)? as u16).max(1), ..job },
+            };
+        }
         self.held.insert(job, run.epoch);
         self.note_wait(job, &run);
         self.carry(job, &mut run).await?;

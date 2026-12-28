@@ -248,6 +248,12 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
   This record was now the last step of the job, so `job_wait` asked for a new approval, and could do so each time.
   What the person wrote no longer counts as something that was done after the answer.
   [`an_answer_is_not_lost_when_the_person_says_so_in_the_chat`]
+- **Two sessions could have the same handle.** A handle is the number of the job and its epoch, but the epoch of a job
+  that waits for a person stays, whoever opens it. A new session of a person that came during the wait was taken for
+  the one before it: a command that the old one had finished was not held back, and after the answer `kin mcp` could
+  write the new epoch into the file of the old session, so the hooks stopped the new one as if it had lost its job. A
+  session that opens a waiting job now gets a handle with a number of its own.
+  [`a_session_that_comes_while_the_job_waits_is_not_taken_for_the_last_one`]
 - **Messages stayed invisible after going back in time.** The page remembered the highest message it had shown and drew
   only newer ones, but after a jump back the numbers are lower. A jump now clears that memory. There is no test for this
   one.
