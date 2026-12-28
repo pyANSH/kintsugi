@@ -362,7 +362,9 @@ kept in `crates/sim/scenarios`.
 - **A missing fsync showed nowhere.** Without the fsync of the log the same tests passed, since a killed process does
   not lose what the system still has in memory. In a debug build the storage now panics if it calls something durable
   that was written, renamed or created without an fsync. We took out each fsync of the storage and of the first `kin up`
-  that the promise depends on, eight and four, and the tests noticed every one. [`a_forgotten_fsync_is_noticed`]
+  that the promise depends on, eight and four, and the tests noticed every one. This check sees only that
+  our own function for it was called. Another test makes sure that each of these functions asks the system.
+  [`a_forgotten_fsync_is_noticed`, `the_system_is_asked_for_each_fsync`]
 - **The guards in the loop of the node had no tests of their own.** The simulated node has the same ones, but in other
   code. There are four tests now. A leader that was replaced must not answer its callers with what the new leader
   decided, and it must tell them that it does not lead. A read has to wait for what was decided before it. A snapshot

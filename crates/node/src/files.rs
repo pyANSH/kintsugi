@@ -190,4 +190,14 @@ mod tests {
         assert!(!fails(&|| Ok(())) && promise(|| write().and_then(|_| Err::<(), _>(io::Error::other("no")))).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
+
+    /// The list only knows that our functions were called. The system refuses an fsync of these two, so an error
+    /// shows that it was asked.
+    #[test]
+    fn the_system_is_asked_for_each_fsync() {
+        let mut nothing = SafeFile::create(Path::new("/dev/null")).unwrap();
+        assert!(nothing.sync_data().is_err());
+        assert!(nothing.sync_all().is_err());
+        assert!(sync_dir(Path::new("/proc")).is_err());
+    }
 }
