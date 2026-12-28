@@ -171,8 +171,8 @@ runs the same hunter in slices.
 
 ## Lab (wasm)
 
-Exports `kz_alloc(len) -> ptr`, `kz_free(ptr, len)`, `kz_call(ptr, len) -> u64` (`ptr << 32 | len` of the reply). JSON in,
-JSON out, no wasm-bindgen. Every reply is `{"ok":..}` or `{"err":"text"}`. Calls:
+Exports `kz_alloc(len) -> ptr`, `kz_free(ptr, len)`, `kz_call(ptr, len) -> u64` (`ptr << 32 | len` of the reply). JSON
+in, JSON out, no wasm-bindgen. Every reply is `{"ok":..}` or `{"err":"text"}`. Calls:
 
 | call | does |
 |---|---|
@@ -199,20 +199,21 @@ then renamed. All of that goes through `files.rs`: in a debug build, and so in a
 called durable that was written, renamed or created without an fsync. Peers over TCP with length-prefixed postcard
 frames. Clients over HTTP JSON; `GET /v1/live` streams `View` by server-sent events.
 
-- `kin up` makes the data folders of a new cluster before its first node starts, and never again. An empty folder is from
-  then on a lost disk, and its node does not vote. `up` and `down` take turns in a folder: only one of them runs at a time.
+- `kin up` makes the data folders of a new cluster before its first node starts, and never again. An empty folder is
+  from then on a lost disk, and its node does not vote. `up` and `down` take turns in a folder: only one of them runs at
+  a time.
 - `kin up` remembers how many workers there are and who answers their model steps. A plain `kin up` brings back what was
   there. Told something else, it replaces the workers that run.
-- One task per node owns Raft and the engine, so nothing slow may run there. Snapshots and digests are made from a copy of
-  the state on another thread; the copy shares all runs that do not change. The answer to a query shares its runs in the
-  same way. That task takes them once the read is confirmed, and at most two other threads turn answers into JSON.
+- One task per node owns Raft and the engine, so nothing slow may run there. Snapshots and digests are made from a copy
+  of the state on another thread; the copy shares all runs that do not change. The answer to a query shares its runs in
+  the same way. That task takes them once the read is confirmed, and at most two other threads turn answers into JSON.
 - A list of runs ends after 8 MiB or 1,000 runs, and the client asks for the rest. Each part is linearizable, but the
-  later parts show a later moment. A single run is always sent whole. A `kin` that is older than this does not ask for the
-  rest: it shows only the first part of a list of large runs.
+  later parts show a later moment. A single run is always sent whole. A `kin` that is older than this does not ask for
+  the rest: it shows only the first part of a list of large runs.
 - A node that is told to stop ends without waiting for a snapshot that it is writing. Its pid file and the lock of its
   folder are held until none of its threads can write any more. `kin down` kills a process that has not ended after 5 s.
-- A snapshot is due after 10,000 entries, or after 64 MiB of log, or if half of the last snapshot is more than that, after
-  that many bytes.
+- A snapshot is due after 10,000 entries, or after 64 MiB of log, or if half of the last snapshot is more than that,
+  after that many bytes.
 - What `kin up` writes is for its owner only: the token of the cluster, and logs and journals with all that the runs
   say.
 - Nodes and the ledger want proof that a caller knows the token, also because step keys repeat in every cluster. **The
@@ -245,8 +246,8 @@ worker is SIGSTOP and waking it SIGCONT. A cut is `POST /v1/refuse` on every nod
 frames it throws away, both ways, until the next list or a restart. The page sends the `Op`s of the simulator to
 `POST /v1/act`; whatever has no real counterpart is refused there and not offered by the page.
 
-- Only processes that `kin up` started from this folder are signalled. The locked pid file proves that somebody lives, and
-  names its pid, its start time, and the container and the boot of the machine in which these two mean anything.
+- Only processes that `kin up` started from this folder are signalled. The locked pid file proves that somebody lives,
+  and names its pid, its start time, and the container and the boot of the machine in which these two mean anything.
 - Other users of the machine can reach the port too. So the page, the stream and the actions want a key, which is new at
   each start and is in the address that `kin lab` prints. Without it there is only a short page that says so. The key is
   not in a cookie, since cookies go to all ports of a machine, and `Referrer-Policy` keeps it from other pages. It is in
@@ -254,8 +255,8 @@ frames it throws away, both ways, until the next list or a restart. The page sen
   moment.
 - An action also needs an `Origin` that equals the `Host`, and everything a `Host` that is this machine.
 - Without a cluster the page is only the simulation, and needs no key.
-- `/v1/act` answers 409 if a thing was not done, and 504 if nobody knows: a wish without an answer in time may be in the log
-  of a leader and count later. The page never calls that a failure.
+- `/v1/act` answers 409 if a thing was not done, and 504 if nobody knows: a wish without an answer in time may be in the
+  log of a leader and count later. The page never calls that a failure.
 - A page of an earlier `kin lab` has a key that is of no use any more. It notices when the stream turns it away, and
   loads itself again, which shows where to find the new address.
 - The page shows a burst slowly, entry by entry and step by step, in the order of the logs. It is then a few seconds
@@ -266,18 +267,19 @@ frames it throws away, both ways, until the next list or a restart. The page sen
 No API key is needed anywhere. Claude Code is the agent and the worker at once. Two ways to journal what it does,
 into the same kind of job:
 
-- **Hooks**, `kin hook`, which `kin run` hands to `claude` in a settings file. Every tool call with an effect is a step of
-  kind `AtMostOnce`: the intent before it, the outcome after it. The model does nothing for it, so it costs no request. The
-  next session finds a recap in its context. A call that an earlier session made already, or died in, is held back once,
-  since only the model can tell a blind repetition from a wanted one. The hook never keeps a session waiting for a store
-  that is away. Subagents act side by side, but a run has one open step; so an action that begins while another is under
-  way goes to a lane, a run of its own that is claimed together with the job.
-- **Tools**, `kin mcp` (stdio): `claude mcp add kintsugi -- kin mcp`. The model names its steps and says what may be repeated.
+- **Hooks**, `kin hook`, which `kin run` hands to `claude` in a settings file. Every tool call with an effect is a step
+  of kind `AtMostOnce`: the intent before it, the outcome after it. The model does nothing for it, so it costs no
+  request. The next session finds a recap in its context. A call that an earlier session made already, or died in, is
+  held back once, since only the model can tell a blind repetition from a wanted one. The hook never keeps a session
+  waiting for a store that is away. Subagents act side by side, but a run has one open step; so an action that begins
+  while another is under way goes to a lane, a run of its own that is claimed together with the job.
+- **Tools**, `kin mcp` (stdio): `claude mcp add kintsugi -- kin mcp`. The model names its steps and says what may be
+  repeated.
 
 Both use a local single-node store, one folder that survives reboots, or with `--home` a cluster. All projects of a
 machine share it, so a job knows its goal and its folder, and a key that belongs to work in another folder is refused
-before the job is taken. `kin run` takes a job from a living session only with `--take`. A person's session can ask for more after
-`JOB DONE`: the journal has a note of both, and the job is closed when anybody else opens it.
+before the job is taken. `kin run` takes a job from a living session only with `--take`. A person's session can ask for
+more after `JOB DONE`: the journal has a note of both, and the job is closed when anybody else opens it.
 
 The tools are few and have short descriptions, since they sit in the model's context:
 
@@ -296,13 +298,13 @@ minute. `job_open` for the same key does not wait for that: it takes over at onc
 session that wakes up is fenced. Results over 4 KiB go to a file, and the journal keeps the beginning, the path and a
 checksum.
 
-`kin run --key K [--max-restarts N] -- "<goal>"` drives `claude -p` headless, on the login the CLI already has, and starts
-it again after a crash until the job is closed. It never needs `ANTHROPIC_API_KEY`. It removes this and every other
-variable that makes Claude Code use a key, a cloud or a gateway from the child's environment, so a forgotten one cannot
-turn subscription work into API billing. Its hook looks for the same variables, which settings can bring back. A worker
-with `--provider claude` removes them too, and leaves the settings of the user out. When the usage limit is reached
-`kin run` stops, keeps the job open and says so, and the next start resumes; with `--wait` it waits and goes on by
-itself.
+`kin run --key K [--max-restarts N] -- "<goal>"` drives `claude -p` headless, on the login the CLI already has, and
+starts it again after a crash until the job is closed. It never needs `ANTHROPIC_API_KEY`. It removes this and every
+other variable that makes Claude Code use a key, a cloud or a gateway from the child's environment, so a forgotten one
+cannot turn subscription work into API billing. Its hook looks for the same variables, which settings can bring back. A
+worker with `--provider claude` removes them too, and leaves the settings of the user out. When the usage limit is
+reached `kin run` stops, keeps the job open and says so, and the next start resumes; with `--wait` it waits and goes on
+by itself.
 
 `tests/e2e-claude.sh` tests this with real Claude Code on the subscription: jobs whose side effects are counted, the
 session and `kin` killed with `kill -9` in the middle, and a new session. It fails unless every effect happened once and

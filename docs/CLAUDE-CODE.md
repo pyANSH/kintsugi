@@ -19,21 +19,21 @@ kin run --key billing-move -- "Move the 40 customers in customers.csv to the new
     --permission-mode acceptEdits --allowedTools 'Bash(./move *)'
 ```
 
-There is no daemon. The store appears in `~/.local/share/kintsugi` at the first use (`--data` moves it). Everything after the
-goal goes to `claude`. Nobody is there to answer questions, so permissions must be given here or in your settings.
-`acceptEdits` allows changes to files, but not commands: name those with `--allowedTools`. If Claude cannot go on without
-another permission, `kin run` ends, says which, and the job stays open. The hooks are handed to `claude` in a settings file
-of their own, together with any `--settings` of yours. None of your files is changed. That file is gone when `kin run` ends,
-with Ctrl-C too. If `kin run` was killed, the next session with hooks removes it.
+There is no daemon. The store appears in `~/.local/share/kintsugi` at the first use (`--data` moves it). Everything
+after the goal goes to `claude`. Nobody is there to answer questions, so permissions must be given here or in your
+settings. `acceptEdits` allows changes to files, but not commands: name those with `--allowedTools`. If Claude cannot go
+on without another permission, `kin run` ends, says which, and the job stays open. The hooks are handed to `claude` in a
+settings file of their own, together with any `--settings` of yours. None of your files is changed. That file is gone
+when `kin run` ends, with Ctrl-C too. If `kin run` was killed, the next session with hooks removes it.
 
 `kin run` starts sessions until the job is closed, and prints the result. It gives up after five restarts in a row that
 finished no step (`--max-restarts`). Claude closes the job by ending its last message with the line `JOB DONE`, or
-`JOB FAILED: why`. If a session ends with neither, it is asked once, and then a new one starts. To go on after a crash of
-everything, run the same command again.
+`JOB FAILED: why`. If a session ends with neither, it is asked once, and then a new one starts. To go on after a crash
+of everything, run the same command again.
 
-All projects of a machine share the store, so a key names one job on the whole machine. `kin run` starts nothing if the job
-with this key has another goal or belongs to another folder. That also holds for a job that is closed: the same command
-prints its result again, and other work needs another key.
+All projects of a machine share the store, so a key names one job on the whole machine. `kin run` starts nothing if the
+job with this key has another goal or belongs to another folder. That also holds for a job that is closed: the same
+command prints its result again, and other work needs another key.
 
 | Exit code | Meaning |
 |---|---|
@@ -53,21 +53,21 @@ If nobody reads its messages any more, as after `kin run .. 2>&1 | head`, the jo
 
 ### Through a usage limit, without you
 
-With `--wait`, a usage limit does not end `kin run`. It waits and goes on by itself: a minute and a half after the time that
-Claude Code names, and every six hours before that, in case the limit is lifted early. If no time is named, or the limit still
-stands when it should be over, it asks again after 5, 10, 20, 40, and then every 60 minutes. Waiting makes no request to the
-model, and a refusal does not count as a restart.
+With `--wait`, a usage limit does not end `kin run`. It waits and goes on by itself: a minute and a half after the time
+that Claude Code names, and every six hours before that, in case the limit is lifted early. If no time is named, or the
+limit still stands when it should be over, it asks again after 5, 10, 20, 40, and then every 60 minutes. Waiting makes
+no request to the model, and a refusal does not count as a restart.
 
-`--background` does the same in a process of its own, so that you can close the terminal or the chat. It names the file that it
-writes to. It does not survive a restart of the computer, but the job does: the same command goes on.
+`--background` does the same in a process of its own, so that you can close the terminal or the chat. It names the file
+that it writes to. It does not survive a restart of the computer, but the job does: the same command goes on.
 
-In a session with the tools below you can also say *let this job go on alone*, and Claude runs that command. If a session has
-the job open, `kin run` waits until that session has ended, before each session that it starts and after each approval. With
-`--take` it takes the job over at once, but only at its own start. The first wait of any kind ends that right: whoever
-has the job open after an approval goes on with it.
+In a session with the tools below you can also say *let this job go on alone*, and Claude runs that command. If a
+session has the job open, `kin run` waits until that session has ended, before each session that it starts and after
+each approval. With `--take` it takes the job over at once, but only at its own start. The first wait of any kind ends
+that right: whoever has the job open after an approval goes on with it.
 
-While it waits it puts up with a store that is away and with a `kin` that was built again. Ctrl-Z stops it like any program, and it
-closes the store first, so that other sessions are not locked out.
+While it waits it puts up with a store that is away and with a `kin` that was built again. Ctrl-Z stops it like any
+program, and it closes the store first, so that other sessions are not locked out.
 
 ## What the next session is told
 
@@ -84,20 +84,20 @@ IN DOUBT. How this ended was never recorded, so it may have happened or not:
 Before anything else, look at what it would have changed: the file, the remote, the outbox. [..]
 ```
 
-In doubt is also a command that went on in the background, because Claude wanted it so or because it passed its timeout: the
-hooks never hear how it ended. If a command failed or is in doubt and had succeeded before, its line says that too.
+In doubt is also a command that went on in the background, because Claude wanted it so or because it passed its timeout:
+the hooks never hear how it ended. If a command failed or is in doubt and had succeeded before, its line says that too.
 
-The text is less than 10 KB, which is the most that Claude Code takes from a hook. The oldest actions are cut first, what is in
-doubt has a part of its own, and the whole list goes to a file that the text names. After a compaction the session gets it
-again.
+The text is less than 10 KB, which is the most that Claude Code takes from a hook. The oldest actions are cut first,
+what is in doubt has a part of its own, and the whole list goes to a file that the text names. After a compaction the
+session gets it again.
 
-If the old session wakes up, for example on a laptop that was asleep, its next action is refused and it ends. The epoch of the
-job in the journal decides that, not a clock. What it had started already cannot be called back.
+If the old session wakes up, for example on a laptop that was asleep, its next action is refused and it ends. The epoch
+of the job in the journal decides that, not a clock. What it had started already cannot be called back.
 
 ## The same command again
 
-A new session may send word for word what an earlier one sent. That is either a blind repetition or exactly what is wanted:
-`git push` after new commits, or the payment once more. The command alone does not show which. So:
+A new session may send word for word what an earlier one sent. That is either a blind repetition or exactly what is
+wanted: `git push` after new commits, or the payment once more. The command alone does not show which. So:
 
 | The call | What happens |
 |---|---|
@@ -106,18 +106,18 @@ A new session may send word for word what an earlier one sent. That is either a 
 | failed in an earlier session, or was made by this one | runs. This session has it in its context |
 | `Write` of the same content to the same file | runs, since that changes nothing |
 
-Only the very same call is recognised, whatever its description, its timeout or its sandbox. `./send b && cat log` is not
-`./send b`, and then the recap is the only guard.
+Only the very same call is recognised, whatever its description, its timeout or its sandbox. `./send b && cat log` is
+not `./send b`, and then the recap is the only guard.
 
-Refusing for good would break honest repetitions, and letting everything pass would leave the text above as the only guard.
-Asking once costs a request, and only when a new session really repeats something. If a message has more calls after the one
-that is held back, those wait too, because Claude meant them to happen in this order.
+Refusing for good would break honest repetitions, and letting everything pass would leave the text above as the only
+guard. Asking once costs a request, and only when a new session really repeats something. If a message has more calls
+after the one that is held back, those wait too, because Claude meant them to happen in this order.
 
-Commands that only look, or that build and test, are neither journalled nor held back: `ls`, `grep`, `git status`, `cargo
-test` and some sixty others, as long as every part of the line is one of them, no output goes to a file, and there is no
-option such as `git diff --output`, `rg --pre` or `cargo --config`, which can write a file of any name or start another
-program. `--repeatable "make test"` adds one of yours. `--tools REGEX` replaces the list of tools, which is Bash, PowerShell,
-Write, Edit, NotebookEdit and all MCP tools. The harmless commands are left out in any case.
+Commands that only look, or that build and test, are neither journalled nor held back: `ls`, `grep`, `git status`,
+`cargo test` and some sixty others, as long as every part of the line is one of them, no output goes to a file, and
+there is no option such as `git diff --output`, `rg --pre` or `cargo --config`, which can write a file of any name or
+start another program. `--repeatable "make test"` adds one of yours. `--tools REGEX` replaces the list of tools, which
+is Bash, PowerShell, Write, Edit, NotebookEdit and all MCP tools. The harmless commands are left out in any case.
 
 ## A session of your own with the hooks
 
@@ -125,20 +125,20 @@ Write, Edit, NotebookEdit and all MCP tools. The harmless commands are left out 
 claude --settings "$(kin hook --key billing-move --settings)"
 ```
 
-The first action starts the job, and what you asked for until then becomes the goal. So a question at the start is no job,
-unless Claude needs a command for it that is not on the list above. What you ask for later is added at your next action.
-After a crash the same line starts a session that knows what was asked and what was done. Nothing is written to your settings,
-so other sessions are not affected; to have it in one project always, put the output of `kin hook --key K --settings` into
-`.claude/settings.local.json` there. The sessions of `kin run` are not affected by that either, and a session that you start
-there with another key has two jobs. Give each piece of work its own key, and use one session at a time per key: a second one
-takes the job over, and the first is stopped at its next action.
+The first action starts the job, and what you asked for until then becomes the goal. So a question at the start is no
+job, unless Claude needs a command for it that is not on the list above. What you ask for later is added at your next
+action. After a crash the same line starts a session that knows what was asked and what was done. Nothing is written to
+your settings, so other sessions are not affected; to have it in one project always, put the output of
+`kin hook --key K --settings` into `.claude/settings.local.json` there. The sessions of `kin run` are not affected by
+that either, and a session that you start there with another key has two jobs. Give each piece of work its own key, and
+use one session at a time per key: a second one takes the job over, and the first is stopped at its next action.
 
-The job is done when Claude says `JOB DONE`. If you ask for more in the same session, or with `claude --continue`, it goes on.
-As soon as another session or `kin run` opens such a job, it is closed for good. What a session does with the key of a closed
-job, or of another folder, is not journalled, and you are told so once.
+The job is done when Claude says `JOB DONE`. If you ask for more in the same session, or with `claude --continue`, it
+goes on. As soon as another session or `kin run` opens such a job, it is closed for good. What a session does with the
+key of a closed job, or of another folder, is not journalled, and you are told so once.
 
-`kin mcp` may be there too. Its `job_wait` then waits for the job of the session. `job_open` with the key of the session is
-answered by the hooks: the job is open already, and taking it over would shut the session out from its own job.
+`kin mcp` may be there too. Its `job_wait` then waits for the job of the session. `job_open` with the key of the session
+is answered by the hooks: the job is open already, and taking it over would shut the session out from its own job.
 
 ## The tools: `kin mcp`
 
@@ -150,11 +150,11 @@ To stop Claude Code from asking about each call, allow `mcp__kintsugi` in `/perm
 
 > Move the 40 customers in customers.csv to the new billing API. Make it a durable job with the key billing-move.
 
-And after a crash, in a new session: *continue the job billing-move*. If you forgot the key: *which jobs are open?* If the key
-names a job of another folder with another goal, `job_open` says so and does not take it.
+And after a crash, in a new session: *continue the job billing-move*. If you forgot the key: *which jobs are open?* If
+the key names a job of another folder with another goal, `job_open` says so and does not take it.
 
-Claude calls `job_open`, then `step_begin`, acts, and calls `step_end`. With `next` in `step_end` it begins the next step in the
-same call, which saves a request. For each step it says what may be done after a crash:
+Claude calls `job_open`, then `step_begin`, acts, and calls `step_end`. With `next` in `step_end` it begins the next
+step in the same call, which saves a request. For each step it says what may be done after a crash:
 
 | Kind | Example | After a crash |
 |---|---|---|
@@ -162,11 +162,11 @@ same call, which saves a request. For each step it says what may be done after a
 | `keyed` | a payment API that takes an idempotency key | run again with the same key, which the journal hands out; the service recognises it |
 | `once` (default) | append, send, push | in doubt: Claude has to look at the real world, then call `step_resolve` |
 
-If there is nothing to look at, such as a mail without an outbox, it should ask you. A wrong answer here is a step lost or
-done twice.
+If there is nothing to look at, such as a mail without an outbox, it should ask you. A wrong answer here is a step lost
+or done twice.
 
-For an approval Claude calls `job_wait`, in a session of `kin run` too, and shows you a command such as the following. `kin
-run` prints it at once, with what Claude said. The approval is for the job: it gives Claude Code no permission.
+For an approval Claude calls `job_wait`, in a session of `kin run` too, and shows you a command such as the following.
+`kin run` prints it at once, with what Claude said. The approval is for the job: it gives Claude Code no permission.
 
 ```sh
 kin signal --data '/home/me/.local/share/kintsugi' 3 approve:5 yes
@@ -186,8 +186,8 @@ session, which gets the answer once more. The answer names its request, such as 
 
 ## In a cluster
 
-The store in a folder dies with its disk. With `--home` the journal is in a cluster of `kin up` instead, and outlives the loss of
-any minority of its nodes:
+The store in a folder dies with its disk. With `--home` the journal is in a cluster of `kin up` instead, and outlives
+the loss of any minority of its nodes:
 
 ```sh
 kin --home ~/cluster up
@@ -195,22 +195,24 @@ kin --home ~/cluster run --key billing-move -- "Move the 40 customers .."
 claude mcp add kintsugi -- kin --home ~/cluster mcp
 ```
 
-A running cluster is used only if `--home` or `$KIN_HOME` names it. The files that Claude edits are still on one machine.
+A running cluster is used only if `--home` or `$KIN_HOME` names it. The files that Claude edits are still on one
+machine.
 
 ## When it is worth it
 
 Use it when
 
-- steps have effects outside the repository that must not happen twice: sending, paying, publishing, migrating, calling APIs
+- steps have effects outside the repository that must not happen twice: sending, paying, publishing, migrating, calling
+  APIs
 - the job is long enough to meet a usage limit, a reboot or a full context
 - it runs unattended, or a person has to approve something in the middle, perhaps tomorrow
 
 Plain Claude Code is enough when
 
 - the work is editing code. Git already shows what is done, and doing an edit again does no harm
-- you will be there after the crash. `claude --continue` brings back the whole conversation, often at a lower price than a new
-  session with a recap. What it cannot tell you is whether the command that was running when it died took effect, and
-  nothing stops a second session from doing the same work
+- you will be there after the crash. `claude --continue` brings back the whole conversation, often at a lower price than
+  a new session with a recap. What it cannot tell you is whether the command that was running when it died took effect,
+  and nothing stops a second session from doing the same work
 - it is over in a few minutes
 
 ## Measured
@@ -286,20 +288,22 @@ action, and tells you every time.
 
 ## Limits
 
-- **An action in doubt is settled by a look at the real world,** and it is a model that looks. Kintsugi makes sure that it is
-  asked, not that it is right.
-- **With `kin mcp` the journal has what the model puts into it.** It can act without `step_begin`, call something `repeatable`
-  that is not, or open a job under another key than the one you gave.
+- **An action in doubt is settled by a look at the real world,** and it is a model that looks. Kintsugi makes sure that
+  it is asked, not that it is right.
+- **With `kin mcp` the journal has what the model puts into it.** It can act without `step_begin`, call something
+  `repeatable` that is not, or open a job under another key than the one you gave.
 - The hooks see tool calls. They do not see what a command does inside, or how a command in the background ended.
-- Killing `claude` does not always end what it was running, and `kill -9` on `kin run` leaves its `claude` at work; the next
-  `kin run` therefore waits until that session has ended, or for a minute after a power cut. In a cluster, a session on
-  another machine that has the hooks but not `kin mcp` counts as ended at most a minute after its last action.
-- Subagents may work side by side under the hooks. With `kin mcp` a job does one step at a time, so they need a job each.
+- Killing `claude` does not always end what it was running, and `kill -9` on `kin run` leaves its `claude` at work; the
+  next `kin run` therefore waits until that session has ended, or for a minute after a power cut. In a cluster, a
+  session on another machine that has the hooks but not `kin mcp` counts as ended at most a minute after its last
+  action.
+- Subagents may work side by side under the hooks. With `kin mcp` a job does one step at a time, so they need a job
+  each.
 - Closing a job is final. Its journal is kept while it is among the last 1000 that ended. Its key stays taken
   after that too, for at least a week from the end and while it is among the next 10,000.
-- The store is in plain text and, in a folder, readable by you alone. The hooks put commands and the ends of their output
-  into it, so a secret on a command line ends up there. If you name a folder that exists, its own rights stay as they are,
-  and others may see the names in it.
+- The store is in plain text and, in a folder, readable by you alone. The hooks put commands and the ends of their
+  output into it, so a secret on a command line ends up there. If you name a folder that exists, its own rights stay as
+  they are, and others may see the names in it.
 - Names and keys: 200 bytes. Goals and inputs: 8 KiB. Results over 4 KiB go to a file next to the store.
-- Tested on Linux with Claude Code 2.1.355. macOS should work, Windows does not. All sessions must run the same version of
-  `kin`; after an upgrade, end the old ones.
+- Tested on Linux with Claude Code 2.1.355. macOS should work, Windows does not. All sessions must run the same version
+  of `kin`; after an upgrade, end the old ones.
