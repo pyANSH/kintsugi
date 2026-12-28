@@ -36,7 +36,7 @@ use kintsugi_core::engine::{
     ClientId, Command, Engine, Envelope, Found, HostClock, Millis, Query, Reply, Stats, WorkerId,
 };
 use kintsugi_core::mutants::Mutants;
-use kintsugi_core::raft::{Config, Entry, Index, Msg, NodeId, NotLeader, Payload, Raft, Role, Snapshot, Term};
+use kintsugi_core::raft::{Config, Durable, Entry, Index, Msg, NodeId, NotLeader, Payload, Raft, Role, Snapshot, Term};
 use kintsugi_sim::view::NodeView;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -189,6 +189,35 @@ struct Core {
 }
 
 impl Core {
+    fn new(config: Config, disk: (Storage, Durable), peers: Peers, snapshot_every: u64, crashes: u32) -> Core {
+        let (storage, durable) = disk;
+        let engine = durable.snapshot.as_ref().map(|s| s.engine.clone()).unwrap_or_default();
+        let id = config.id;
+        let raft = Raft::new(config, durable);
+        Core {
+            id,
+            durable: raft.last_index(),
+            raft,
+            storage,
+            peers,
+            snapshot_every: snapshot_every.max(1),
+            folding: None,
+            pending: BTreeMap::new(),
+            idle: Vec::new(),
+            reads: HashMap::new(),
+            last_read: 0,
+            confirmed: Vec::new(),
+            tick: None,
+            workers: BTreeMap::new(),
+            takeovers: stats(&engine).takeovers,
+            engine,
+            clock: HostClock::default(),
+            started: Instant::now(),
+            tokens_saved: 0,
+            crashes,
+        }
+    }
+
     /// Until the disk fails, or `stop` resolves. Then it returns the storage, which keeps the folder locked.
     async fn run(
         mut self,
@@ -529,40 +558,18 @@ pub async fn main(opts: Options) -> Result<()> {
         seed: random()?,
         mutants: Mutants::NONE,
     };
-    let engine = durable.snapshot.as_ref().map(|s| s.engine.clone()).unwrap_or_default();
-    let raft = Raft::new(config, durable);
+    let refused = Refused::default();
+    let me = Me { cluster: cluster.id, token: token.clone(), id };
+    let others = Peers::connect(&cluster, &me, refused.clone());
+    let core = Core::new(config, (storage, durable), others, snapshot_every, vitals.crashes);
     println!(
         "node {id}: log {}..={}, {} torn bytes cut, http {}, peers {}",
-        raft.first_index(),
-        raft.last_index(),
-        storage.torn_bytes(),
+        core.raft.first_index(),
+        core.raft.last_index(),
+        core.storage.torn_bytes(),
         member.http,
         member.peer
     );
-    let refused = Refused::default();
-    let me = Me { cluster: cluster.id, token: token.clone(), id };
-    let core = Core {
-        id,
-        durable: raft.last_index(),
-        raft,
-        storage,
-        peers: Peers::connect(&cluster, &me, refused.clone()),
-        snapshot_every: snapshot_every.max(1),
-        folding: None,
-        pending: BTreeMap::new(),
-        idle: Vec::new(),
-        reads: HashMap::new(),
-        last_read: 0,
-        confirmed: Vec::new(),
-        tick: None,
-        workers: BTreeMap::new(),
-        takeovers: stats(&engine).takeovers,
-        engine,
-        clock: HostClock::default(),
-        started: Instant::now(),
-        tokens_saved: 0,
-        crashes: vitals.crashes,
-    };
     let (mail, mailbox) = mpsc::channel(INPUTS);
     let (inputs, requests) = mpsc::channel(INPUTS);
     tokio::spawn(peer::listen(peers, me, mail, refused.clone()));
@@ -748,7 +755,148 @@ fn later(why: &str) -> Response {
 mod tests {
     use super::*;
     use kintsugi_core::engine::{QueryReply, Run};
+    use kintsugi_core::raft::Writes;
     use std::thread;
+
+    /// Node 1 of so many. Nobody listens to what it says, and what the others say comes from the test.
+    fn node(name: &str, voters: NodeId, log: Vec<Entry>) -> (Core, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("kin-core-{name}-{:016x}", random().unwrap()));
+        // So that every write opens a segment.
+        let options = storage::Options { init: true, segment_bytes: 1, ..storage::Options::new(7, 1) };
+        Storage::open(&dir, options.clone()).unwrap().0.save(&Writes { entries: log, ..Writes::default() }).unwrap();
+        let config = Config {
+            id: 1,
+            voters: (1..=voters).collect(),
+            election_ticks: ELECTION_TICKS,
+            heartbeat_ticks: HEARTBEAT_TICKS,
+            max_batch: BATCH,
+            seed: 1,
+            mutants: Mutants::NONE,
+        };
+        let nobody = Cluster { id: 7, nodes: vec![], ledger: String::new() };
+        let me = Me { cluster: 7, token: String::new(), id: 1 };
+        let peers = Peers::connect(&nobody, &me, Refused::default());
+        (Core::new(config, Storage::open(&dir, options).unwrap(), peers, 1000, 0), dir)
+    }
+
+    impl Core {
+        /// Node 2 votes for this one.
+        fn lead(&mut self) {
+            while self.raft.role() != Role::Leader {
+                let term = self.raft.term();
+                match self.raft.role() {
+                    Role::PreCandidate => self.raft.step(2, Msg::PreVoteResp { term: term + 1, granted: true }),
+                    Role::Candidate => self.raft.step(2, Msg::VoteResp { term, granted: true }),
+                    _ => self.raft.tick(),
+                }
+            }
+        }
+
+        fn ask(&mut self, key: &str) -> oneshot::Receiver<Answer<Reply>> {
+            let (tx, rx) = oneshot::channel();
+            self.accept(Input::Call(Call { client: 9, seq: 1, cmd: submit(key), wait_ms: 0 }, tx));
+            rx
+        }
+
+        fn count(&mut self) -> oneshot::Receiver<Answer<Found>> {
+            let (tx, rx) = oneshot::channel();
+            self.accept(Input::Query(Query::Stats, tx));
+            rx
+        }
+    }
+
+    fn submit(key: &str) -> Command {
+        Command::Submit { key: key.into(), agent: "a".into(), input: String::new(), token_budget: 1 }
+    }
+
+    fn log(term: Term, keys: std::ops::RangeInclusive<Index>) -> Vec<Entry> {
+        let envelope = |n: Index| Envelope { client: 0, seq: 0, now: 1, cmd: submit(&format!("{term}/{n}")) };
+        keys.map(|index| Entry { term, index, payload: Payload::Cmd(envelope(index)) }).collect()
+    }
+
+    /// A new leader puts its own entries where those of our callers were, all in one message. Whoever waits hears that
+    /// another node leads. Above all nobody gets the answer to somebody else's request.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_leader_that_was_replaced_answers_nobody_with_what_the_new_one_decided() {
+        let (mut core, dir) = node("replaced", 3, vec![]);
+        core.lead();
+        let calls = ["a", "b", "c"].map(|key| core.ask(key));
+        let mut read = core.count();
+        let (tx, mut poll) = oneshot::channel();
+        let cmd = Command::Poll { worker: 5, agents: vec![], lease_ms: 9 };
+        core.accept(Input::Call(Call { client: 8, seq: 1, cmd, wait_ms: 60_000 }, tx));
+        core.settle().unwrap();
+        core.tick = Some(4);
+
+        // The entries at 2 and 3 are decided, and nothing is known about the one at 4.
+        let entries = log(2, 1..=3);
+        core.raft.step(2, Msg::Append { term: 2, prev_index: 0, prev_term: 0, entries, commit: 3, round: 1 });
+        core.settle().unwrap();
+        let elsewhere = NotLeader { leader: Some(2) };
+        for mut call in calls {
+            assert_eq!(call.try_recv(), Ok(Err(elsewhere)));
+        }
+        assert_eq!(poll.try_recv(), Ok(Err(elsewhere)));
+        assert!(matches!(read.try_recv(), Ok(Err(e)) if e == elsewhere));
+        assert_eq!((core.raft.applied(), core.engine.runs().count()), (3, 3));
+        assert_eq!((core.tick, core.workers.len()), (None, 0), "it would wait for its own tick when it leads again");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// It asks while the log of the last life is not applied yet.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_read_waits_for_what_was_decided_before_it() {
+        let (mut core, dir) = node("read", 1, log(1, 1..=5));
+        core.lead();
+        let mut read = core.count();
+        assert_eq!(core.engine.runs().count(), 0);
+        core.settle().unwrap();
+        let Ok(Ok(Found::Stats(stats))) = read.try_recv() else { panic!("no answer") };
+        assert_eq!(stats.ready, 5);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The state comes from the snapshot, also if this node was writing an older one of its own at that moment.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_snapshot_from_the_leader_replaces_the_state() {
+        let (mut core, dir) = node("install", 3, vec![]);
+        core.snapshot_every = 3;
+        let append = |entries: Vec<Entry>, commit| {
+            let prev = entries[0].index - 1;
+            Msg::Append { term: 1, prev_index: prev, prev_term: prev.min(1), entries, commit, round: 1 }
+        };
+        core.raft.step(2, append(log(1, 1..=4), 4));
+        core.settle().unwrap();
+        assert!(core.folding.is_some());
+
+        let mut engine = Engine::default();
+        for entry in log(1, 1..=9) {
+            let Payload::Cmd(envelope) = &entry.payload else { unreachable!() };
+            engine.apply(envelope);
+        }
+        let snapshot = Snapshot { last_index: 9, last_term: 1, engine: engine.for_snapshot() };
+        core.raft.step(2, Msg::InstallSnapshot { term: 1, snapshot: Box::new(snapshot), round: 2 });
+        core.raft.step(2, append(log(1, 10..=11), 11));
+        core.settle().unwrap();
+        while core.folding.is_some() {
+            core.compact().unwrap();
+            tokio::task::yield_now().await;
+        }
+        assert_eq!((core.raft.first_index(), core.raft.applied(), core.durable), (10, 11, 11));
+        assert_eq!(core.engine.runs().count(), 11);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_node_whose_disk_fails_ends_without_an_answer() {
+        let (mut core, dir) = node("full", 1, vec![]);
+        core.lead();
+        core.settle().unwrap();
+        let mut call = core.ask("a");
+        fs::remove_dir_all(dir).unwrap();
+        assert!(core.settle().is_err());
+        assert!(call.try_recv().is_err());
+    }
 
     /// What a node prints is what its clients read, and long lists come in parts of which none is empty.
     #[test]

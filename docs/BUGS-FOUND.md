@@ -364,6 +364,13 @@ kept in `crates/sim/scenarios`.
   lose what the system still has in memory. In a debug build the storage now panics if it calls something durable that
   was written, renamed or created without an fsync. We took out each fsync of the storage and of the first `kin up` that
   the promise depends on, eight and four, and the tests noticed every one. [`a_forgotten_fsync_is_noticed`]
+- **The guards in the loop of the node had no tests.** The simulated node has the same ones, but in other code. There
+  are four tests now. A leader that was replaced must not answer its callers with what the new leader decided, and it
+  must tell them that it does not lead. A read has to wait for what was decided before it. A snapshot from the leader
+  has to replace the state. After a failed write nobody gets an answer.
+  [`a_leader_that_was_replaced_answers_nobody_with_what_the_new_one_decided`,
+  `a_read_waits_for_what_was_decided_before_it`, `a_snapshot_from_the_leader_replaces_the_state`,
+  `a_node_whose_disk_fails_ends_without_an_answer`]
 
 ## Planted bugs
 
