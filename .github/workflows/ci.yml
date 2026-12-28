@@ -35,6 +35,9 @@ jobs:
             target
           key: clippy-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # The faults in this list replace pieces of the code. This only checks that each piece is still there, and that
+      # the code with the faults compiles. It hunts for nothing.
+      - run: python3 tests/faults.py --quick
 
   tests:
     runs-on: ubuntu-latest

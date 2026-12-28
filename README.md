@@ -168,10 +168,10 @@ code, with tests of their own.
 
 - **Tests:** about 300 for the Rust code and 38 for the page, all passing. One more needs `-- --ignored`: it compares
   the WebAssembly with the native build.
-- **Hunts:** the last long one went through 896,388 random histories, 6,120 simulated hours, and no rule was broken.
-- **Planted bugs:** we took out twelve safeguards, one at a time. The simulator found every one, after 1 to 99 histories
-  on average. Of 33 other faults that we put in, it caught 24. Unit tests catch three more, and the other six make no
-  difference in the simulator, as far as we can tell.
+- **Hunts:** the last long one went through 1,124,561 random histories, 8,687 simulated hours, and no rule was broken.
+- **Planted bugs:** we took out twelve safeguards, one at a time. The simulator found every one, after 1 to 53 histories
+  on average. Then we took 131 more pieces out of the core. A hunt of one minute found 79 of these faults, and only
+  tests found another 50. The last two do no harm, as far as we can tell.
 - **Real processes:** one minute of `kin torture` killed 36 nodes and 16 workers under load and froze 12 processes. The
   audit then matched all 136 payments and mails with the journals: none lost, none twice.
 - **Real Claude Code:** 64 jobs of four or eight steps that each append a line to a file, with the model Haiku 5.5. Some
@@ -188,6 +188,8 @@ kin hunt --minutes 1          # random histories in the simulator
 kin torture --minutes 1       # real processes and kill -9, then an audit
 cargo run --release -p kintsugi-node --features mutants -- hunt --mutant BlindRetry    # catches a planted bug
 ```
+
+`python3 tests/faults.py` repeats the test with the 131 faults. It takes about an hour.
 
 `tests/e2e-claude.sh` repeats the test with real Claude Code. It takes about 500 short requests of your subscription.
 

@@ -5,8 +5,8 @@ these tests were also run against the code before the fix, and failed there. Tha
 
 Three things found them: the simulator, attacks on one part at a time, and ordinary tests. The simulator found no bug in
 Raft or the engine. Those had been found before, by the attacks and by the tests in `crates/core/tests`. What the long
-hunts did find were mistakes in the simulator itself and in its checkers. After those were repaired, a hunt of 20
-minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated time, and no rule was broken.
+hunts did find were mistakes in the simulator itself and in its checkers. After those were repaired, a hunt of 25
+minutes on 10 threads went through 1,124,561 universes, 8,687 hours of simulated time, and no rule was broken.
 
 ## Raft
 
@@ -424,43 +424,64 @@ kept in `crates/sim/scenarios`.
 
 ## Planted bugs
 
-The same hunter has to find twelve bugs that we planted. This is from eight hunts for each, on one thread. The scenario
-is the smallest that was found, and it is in `crates/sim/scenarios`.
+The same hunter has to find twelve bugs that we planted. This is from 20 hunts for each, on one thread, with the first
+seeds 1, 1001, 2001 and so on up to 19001. The scenario is the smallest that was found, and it is in
+`crates/sim/scenarios`. `python3 tests/faults.py --mutants` measures it again.
 
 | planted bug | universes, mean and most | hunt and shrink | ops, nodes, workers, runs | breaks |
 |---|---|---|---|---|
-| CommitOldTerm | 13, 33 | 5.0 s | 11, 3, 1, 2 | `leader_completeness` |
-| ForgetVote | 2, 6 | 0.8 s | 2, 5, 0, 0 | `election_safety` |
-| AckBeforeFsync | 2, 2 | 0.1 s | 0, 3, 0, 0 | `durability` |
+| CommitOldTerm | 17, 58 | 4.1 s | 11, 3, 1, 2 | `leader_completeness` |
+| ForgetVote | 6, 21 | 2.4 s | 2, 5, 0, 0 | `election_safety` |
+| AckBeforeFsync | 2, 7 | 0.2 s | 0, 3, 0, 0 | `durability` |
 | TruncateAlways | 2, 4 | 1.7 s | 1, 3, 0, 1 | `durability` |
-| StaleReads | 7, 19 | 1.1 s | 1, 3, 0, 1 | `read_linearizability` |
-| NoFencing | 9, 15 | 0.9 s | 1, 1, 2, 1 | `go_ahead` |
-| NoDedup | 1, 4 | 0.2 s | 1, 1, 0, 1 | `submit_once` |
-| SnapshotDropsSessions | 5, 18 | 0.4 s | 2, 1, 1, 1 | `state_machine_safety` |
-| EffectBeforeIntent | 11, 25 | 2.0 s | 1, 1, 1, 1 | `effect_once` |
-| BlindRetry | 20, 40 | 3.7 s | 1, 1, 4, 1 | `effect_once` |
-| ProbeWithoutFence | 99, 235 | 5.0 s | 1, 5, 5, 2 | `effect_once` |
-| FreshKeyOnRetry | 6, 15 | 0.5 s | 1, 1, 1, 1 | `effect_once` |
+| StaleReads | 9, 33 | 1.0 s | 1, 3, 0, 1 | `read_linearizability` |
+| NoFencing | 9, 20 | 2.1 s | 1, 1, 2, 1 | `go_ahead` |
+| NoDedup | 1, 3 | 0.3 s | 1, 1, 0, 1 | `submit_once` |
+| SnapshotDropsSessions | 3, 10 | 1.8 s | 2, 1, 1, 1 | `state_machine_safety` |
+| EffectBeforeIntent | 13, 40 | 2.1 s | 1, 1, 1, 1 | `effect_once` |
+| BlindRetry | 10, 35 | 1.0 s | 1, 1, 4, 1 | `effect_once` |
+| ProbeWithoutFence | 53, 105 | 3.3 s | 1, 5, 5, 2 | `effect_once` |
+| FreshKeyOnRetry | 4, 7 | 1.9 s | 1, 1, 1, 1 | `effect_once` |
 
 The first hunter struck at random and never found CommitOldTerm in 3,000 universes. That bug needs the history of figure
 8 of the Raft paper, so now about one opponent in ten works towards it.
 
 ## What the hunter does not see
 
-We also broke the code by hand in 33 other ways and let the hunter look at some 10,000 universes for each. It caught
-17, and 24 after we had made the checkers stricter. Six of the others make no difference in the simulator, as far as we
-can tell.
-Three stayed hidden because they need a rare coincidence: a vote for a candidate with an older log, which the round of
-pre-votes stops as well; a late snapshot that drops newer entries; and the second bug in this list, the refusal that
-confirms a read. Unit tests catch all three. The one for the vote was missing and is new:
-`a_vote_goes_only_to_a_log_that_is_as_new`. So a clean hunt is strong evidence, but no proof.
+`tests/faults.py` has 131 other faults. Each takes one condition or one value out of the core: who may vote, what counts
+as decided, what a snapshot holds, which epoch may act, which signal ends a wait. It leaves out only what saves messages
+or time. Each fault is switched on alone, for a hunt of up to one minute on 4 threads, which is about 20,000 universes,
+and for the tests of the core and the simulator.
 
-Some paths are never taken in the simulator. Unit tests in `crates/core/tests/engine.rs` cover them:
+- **The hunt finds 79.** 70 of them take no more than 100 universes.
+- **Only tests find 50.** So a clean hunt is strong evidence, but no proof.
+- **Nobody finds two, and we think that they do no harm.** A node grants a pre-vote to a candidate whose term is over.
+  Then the candidate is refused in the real vote. Or a node grants a real vote to such a candidate. The answer carries
+  the newer term, and the vote is kept for that term like any other.
 
-- The engine drops old closed runs, sub-agents, submission keys and client sessions to save memory. It keeps 1,000 or
-  more of each, and no universe is that large.
-- A worker reports a step again that is finished or in doubt. The workers of the simulator report each attempt once.
-- An agent contradicts its journal. The agents of the simulator never change their minds.
+Before this list there was another one of 33 faults, of which the hunt found 24. It was not kept, so nobody could repeat
+it. When we wrote the new one, nobody saw six more of its faults. All six have a test now:
+`an_answer_to_an_old_term_does_not_count`, `what_cannot_be_true_changes_nothing` (four of them) and
+`an_at_most_once_step_is_settled_before_it_runs_again`.
+
+Why the hunt does not see those 50:
+
+- **Five need a rare coincidence.** These are the dangerous ones. A node votes for a candidate with an older log, which
+  the round of pre-votes stops as well. An answer to an earlier term of a leader counts in a later one. A late snapshot
+  drops newer entries. A read is confirmed by answers that left before it came, or by a refusal, which is the second bug
+  on this page.
+- **17 break no rule.** They cost time or traffic, another guard does the same work, or a number is wrong that no rule
+  looks at. A leader without heartbeats is one of them: it is replaced all the time, but the work goes on.
+- **28 are about things that never happen in the simulator:**
+  - The engine drops old closed runs, sub-agents, submission keys and client sessions to save memory. It keeps 1,000
+    or more of each, and no universe is that large.
+  - A worker reports a step again that is finished, settles one that is not in doubt, or shortens its own lease. The
+    workers of the simulator do not make such mistakes.
+  - An agent contradicts its journal. The agents of the simulator never change their minds.
+  - A node loses its disk, finds a hole in its log, or gets messages that no correct node sends.
+
+`python3 tests/faults.py` prints the whole table. It takes about an hour and ends with an error if a result is not the
+expected one. With `--quick` it only checks that every fault can still be planted, which CI does for every change.
 
 The hunter runs Raft and the engine as they are, but not the node around them. What remains unproven there:
 
