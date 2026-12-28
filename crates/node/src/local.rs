@@ -538,10 +538,10 @@ impl Store {
         let mut last = None;
         while self.raft.has_ready() {
             let ready = self.raft.ready();
-            if ready.needs_sync() {
-                self.storage.save(&ready)?;
+            if let Some(writes) = ready.writes() {
+                self.storage.save(writes)?;
             }
-            for entry in &ready.committed {
+            for entry in &ready.written().committed {
                 if let Payload::Cmd(env) = &entry.payload {
                     last = Some(self.engine.apply(env));
                 }

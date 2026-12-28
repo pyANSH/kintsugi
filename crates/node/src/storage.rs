@@ -22,7 +22,7 @@
 //! and what reveals that one went missing.
 
 use crate::crc::crc32c;
-use kintsugi_core::raft::{Durable, Entry, HardState, Index, NodeId, Ready, Snapshot, Term};
+use kintsugi_core::raft::{Durable, Entry, HardState, Index, NodeId, Snapshot, Term, Writes};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fmt;
@@ -290,7 +290,7 @@ fn write_snapshot(dir: &Path, tmp: &str, snap: &Snapshot) -> Result<(Mark, u64)>
     Ok((at, HEADER as u64 + len))
 }
 
-/// Every other frame: what one `Ready` asked for.
+/// Every other frame: what one `save` was asked for.
 type Record = (Option<HardState>, Vec<Entry>);
 
 #[derive(Serialize, Deserialize, PartialEq)]
@@ -385,11 +385,10 @@ impl Storage {
         recover(dir.to_owned(), opts.segment_bytes, Arc::new(lock))
     }
 
-    /// Makes `ready.snapshot`, `ready.entries` and `ready.hard_state` durable. When this returns, the messages of
-    /// the same `Ready` may leave.
-    pub fn save(&mut self, ready: &Ready) -> Result<()> {
-        self.check(ready)?;
-        self.guarded(|s| s.write(ready))
+    /// When this returns, the writes are durable, and the host may say so to `Ready::written`.
+    pub fn save(&mut self, writes: &Writes) -> Result<()> {
+        self.check(writes)?;
+        self.guarded(|s| s.write(writes))
     }
 
     /// Replaces the log up to `snap.last_index` with the snapshot and deletes the files that no longer count.
@@ -448,46 +447,46 @@ impl Storage {
         Ok(done)
     }
 
-    fn check(&self, ready: &Ready) -> Result<()> {
+    fn check(&self, writes: &Writes) -> Result<()> {
         let old = self.head.hard_state;
-        if let Some(new) = ready.hard_state {
+        if let Some(new) = writes.hard_state {
             let revoted = new.term == old.term && old.voted_for.is_some() && new.voted_for != old.voted_for;
             if new.term < old.term || revoted {
                 return Err(Error::Misuse("hard state takes back a term or a vote"));
             }
         }
         let (mut start, mut last) = (self.head.snapshot.index, self.head.last.index);
-        if let Some(snap) = &ready.snapshot {
+        if let Some(snap) = &writes.snapshot {
             if snap.last_index < start || snap.last_index == 0 {
                 return Err(Error::Misuse("snapshot is older than the one in place"));
             }
             (start, last) = (snap.last_index, snap.last_index);
         }
-        if let Some(first) = ready.entries.first() {
+        if let Some(first) = writes.entries.first() {
             if first.index <= start || first.index > last + 1 {
                 return Err(Error::Misuse("entries do not connect to the log"));
             }
-            if ready.entries.windows(2).any(|w| w[1].index != w[0].index + 1) {
+            if writes.entries.windows(2).any(|w| w[1].index != w[0].index + 1) {
                 return Err(Error::Misuse("entries are not consecutive"));
             }
         }
         Ok(())
     }
 
-    fn write(&mut self, ready: &Ready) -> Result<()> {
-        let mut hard_state = ready.hard_state.filter(|new| *new != self.head.hard_state);
+    fn write(&mut self, writes: &Writes) -> Result<()> {
+        let mut hard_state = writes.hard_state.filter(|new| *new != self.head.hard_state);
         self.head.hard_state = hard_state.unwrap_or(self.head.hard_state);
-        if let Some(snap) = &ready.snapshot {
+        if let Some(snap) = &writes.snapshot {
             self.write_snapshot(snap)?;
             self.head.last = self.head.snapshot;
         }
-        if ready.snapshot.is_some() || self.len >= self.segment_bytes {
+        if writes.snapshot.is_some() || self.len >= self.segment_bytes {
             self.open_segment()?;
             hard_state = None; // the new head has it
         }
-        if hard_state.is_some() || !ready.entries.is_empty() {
+        if hard_state.is_some() || !writes.entries.is_empty() {
             let place = (self.segments.back().unwrap().seq, self.len);
-            let frame = encode(place, &(hard_state, &ready.entries))?;
+            let frame = encode(place, &(hard_state, &writes.entries))?;
             let path = self.dir.join(segment_name(place.0));
             self.file.write_all(&frame).at(&path)?;
             // fdatasync: skips the timestamps but not the new length.
@@ -495,12 +494,12 @@ impl Storage {
             self.len += frame.len() as u64;
             self.fresh += frame.len() as u64;
         }
-        if let Some(e) = ready.entries.last() {
+        if let Some(e) = writes.entries.last() {
             self.head.last = Mark { index: e.index, term: e.term };
             let segment = self.segments.back_mut().unwrap();
             segment.max = segment.max.max(e.index);
         }
-        match ready.snapshot {
+        match writes.snapshot {
             Some(_) => self.delete_obsolete(),
             None => Ok(()),
         }

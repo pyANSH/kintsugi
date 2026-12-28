@@ -73,7 +73,7 @@ struct Node {
     engine: Engine,
     applied: Index,
     /// Taken from Raft, not on disk yet.
-    busy: Option<Ready>,
+    busy: Option<(Writes, Work)>,
 }
 
 type Filter = Box<dyn Fn(NodeId, NodeId, &Msg) -> bool>;
@@ -175,40 +175,40 @@ impl Cluster {
         let Some(raft) = self.nodes[n].raft.as_mut().filter(|r| r.has_ready()) else { return false };
         let ready = raft.ready();
         self.oracle.require(!ready.is_empty(), "has_ready", || format!("node {n} had nothing after all"));
-        self.nodes[n].busy = Some(ready);
+        self.nodes[n].busy = Some(halves(ready));
         true
     }
 
     /// The write is durable: sends, applies, answers and acknowledges.
     fn finish(&mut self, n: usize) {
-        let Some(ready) = self.nodes[n].busy.take() else { return };
+        let Some((writes, work)) = self.nodes[n].busy.take() else { return };
         let node = &mut self.nodes[n];
-        write(&mut node.disk, &ready, usize::MAX);
-        let mut before = ready.entries.first().and_then(|e| term_on_disk(&node.disk, e.index - 1));
-        for e in &ready.entries {
+        write(&mut node.disk, &writes, usize::MAX);
+        let mut before = writes.entries.first().and_then(|e| term_on_disk(&node.disk, e.index - 1));
+        for e in &writes.entries {
             let this = (e.payload.clone(), before);
             let same = *self.oracle.logged.entry((e.index, e.term)).or_insert(this.clone()) == this;
             self.oracle.require(same, "log matching", || format!("node {n} wrote another {e:?}"));
             before = Some(e.term);
         }
-        self.wire.extend(ready.messages.into_iter().map(|(to, msg)| (n as NodeId, to, msg)));
-        if let Some(s) = ready.snapshot {
+        self.wire.extend(work.messages.into_iter().map(|(to, msg)| (n as NodeId, to, msg)));
+        if let Some(s) = work.snapshot {
             let known = self.oracle.digests.get(s.last_index as usize - 1) == Some(&s.engine.digest());
             self.oracle.require(known, "snapshot", || format!("node {n} got a wrong one at {}", s.last_index));
             self.oracle.snapshots += 1;
             node.applied = s.last_index;
             node.engine = s.engine;
         }
-        for e in ready.committed {
+        for e in work.committed {
             self.apply(n, e);
         }
-        for (ctx, index) in ready.reads {
+        for (ctx, index) in work.reads {
             let floor = self.oracle.reads.remove(&ctx).map(|(_, floor)| floor);
             let fresh = floor.is_some_and(|floor| index >= floor) && index <= self.nodes[n].applied;
             self.oracle.require(fresh, "read", || format!("node {n} read at {index}, decided was {floor:?}"));
             self.oracle.answered += 1;
         }
-        for ctx in ready.dropped_reads {
+        for ctx in work.dropped_reads {
             let open = self.oracle.reads.remove(&ctx).is_some();
             self.oracle.require(open, "read", || format!("node {n} dropped {ctx} twice"));
         }
@@ -301,8 +301,8 @@ impl Cluster {
     fn crash(&mut self, n: usize, kept: usize) {
         let node = &mut self.nodes[n];
         node.raft = None;
-        if let Some(ready) = node.busy.take() {
-            write(&mut node.disk, &ready, kept);
+        if let Some((writes, _)) = node.busy.take() {
+            write(&mut node.disk, &writes, kept);
         }
         self.oracle.reads.retain(|_, (at, _)| *at != n);
     }
@@ -384,29 +384,34 @@ impl Cluster {
     }
 }
 
-/// Writes the first `records` records of a `Ready`. The snapshot is one atomic record.
-fn write(disk: &mut Durable, ready: &Ready, records: usize) {
+/// What a host may see only one after the other.
+fn halves(ready: Ready) -> (Writes, Work) {
+    (ready.writes().cloned().unwrap_or_default(), ready.written())
+}
+
+/// Writes the first `records` records. The snapshot is one atomic record.
+fn write(disk: &mut Durable, writes: &Writes, records: usize) {
     let mut left = records;
     let mut next = || {
         let go = left > 0;
         left = left.saturating_sub(1);
         go
     };
-    if let Some(s) = &ready.snapshot {
+    if let Some(s) = &writes.snapshot {
         if !next() {
             return;
         }
         disk.snapshot = Some(s.clone());
         disk.entries.clear();
     }
-    for e in &ready.entries {
+    for e in &writes.entries {
         if !next() {
             return;
         }
         disk.entries.retain(|old| old.index < e.index);
         disk.entries.push(e.clone());
     }
-    if let Some(state) = ready.hard_state.filter(|_| next()) {
+    if let Some(state) = writes.hard_state.filter(|_| next()) {
         disk.hard_state = state;
     }
 }
@@ -420,17 +425,17 @@ fn term_on_disk(disk: &Durable, index: Index) -> Option<Term> {
 }
 
 /// Runs the host's part for a lone node that has nobody to talk to.
-fn drain(raft: &mut Raft) -> Vec<Ready> {
+fn drain(raft: &mut Raft) -> Vec<Work> {
     let mut all = Vec::new();
     while raft.has_ready() {
-        all.push(raft.ready());
+        all.push(raft.ready().written());
         raft.advance();
     }
     all
 }
 
-fn replies(readies: &[Ready]) -> Vec<Msg> {
-    readies.iter().flat_map(|r| r.messages.iter().map(|(_, m)| m.clone())).collect()
+fn replies(work: &[Work]) -> Vec<Msg> {
+    work.iter().flat_map(|w| w.messages.iter().map(|(_, m)| m.clone())).collect()
 }
 
 // ---------------------------------------------------------------- the boundary with the host
@@ -462,7 +467,7 @@ fn one_ready_at_a_time_and_inputs_meanwhile_go_into_the_next() {
     }
     drain(&mut raft);
     raft.propose(command(1)).unwrap();
-    let first = raft.ready();
+    let (first, _) = halves(raft.ready());
     assert_eq!(first.entries.len(), 1);
 
     raft.propose(command(2)).unwrap();
@@ -471,9 +476,9 @@ fn one_ready_at_a_time_and_inputs_meanwhile_go_into_the_next() {
     assert!(raft.ready().is_empty());
 
     raft.advance();
-    let second = raft.ready();
+    let (second, work) = halves(raft.ready());
     assert_eq!(second.entries.iter().map(|e| e.index).collect::<Vec<_>>(), [3, 4]);
-    assert_eq!(second.committed, first.entries);
+    assert_eq!(work.committed, first.entries);
     raft.advance();
     raft.advance(); // One too many does nothing.
     assert_eq!(raft.commit(), 4);
@@ -486,13 +491,13 @@ fn a_lone_node_decides_only_what_is_on_its_disk() {
         raft.tick();
     }
     raft.read_index(1).unwrap();
-    let ready = raft.ready();
-    assert_eq!((ready.entries.len(), ready.committed.len(), ready.reads.len()), (1, 0, 0));
-    assert_eq!(ready.hard_state, Some(HardState { term: 1, voted_for: Some(0) }));
+    let (writes, work) = halves(raft.ready());
+    assert_eq!((writes.entries.len(), work.committed.len(), work.reads.len()), (1, 0, 0));
+    assert_eq!(writes.hard_state, Some(HardState { term: 1, voted_for: Some(0) }));
     assert_eq!(raft.commit(), 0);
     raft.advance();
-    let ready = raft.ready();
-    assert_eq!((ready.committed.len(), ready.reads), (1, vec![(1, 1)]));
+    let work = raft.ready().written();
+    assert_eq!((work.committed.len(), work.reads), (1, vec![(1, 1)]));
 }
 
 #[test]
@@ -502,8 +507,8 @@ fn a_leader_counts_its_own_copy_only_once_it_is_durable() {
     c.split(&[0, 1]);
     let (_, index) = c.propose(0).unwrap();
     // The messages are out and node 1 has answered, but the host has not acknowledged its own write.
-    let ready = c.raft_mut(0).ready();
-    for (to, msg) in ready.messages.into_iter().filter(|(to, _)| *to == 1) {
+    let work = c.raft_mut(0).ready().written();
+    for (to, msg) in work.messages.into_iter().filter(|(to, _)| *to == 1) {
         c.raft_mut(to as usize).step(0, msg);
     }
     for msg in replies(&drain(c.raft_mut(1))) {
@@ -519,14 +524,14 @@ fn a_leader_counts_its_own_copy_only_once_it_is_durable() {
 fn a_tail_replaced_during_a_write_is_written_again() {
     let mut raft = Raft::new(config(0, 3), Durable::default());
     raft.step(1, append(1, (0, 0), (1..=5).map(|i| entry(1, i)).collect(), 0));
-    let old = raft.ready();
+    let (old, _) = halves(raft.ready());
     assert_eq!(old.entries.len(), 5);
     // While 1..=5 are being written, a newer leader replaces 3..=5 with something that commits.
     raft.step(2, append(2, (2, 1), vec![entry(2, 3), entry(2, 4)], 4));
     raft.advance();
-    let new = raft.ready();
+    let (new, work) = halves(raft.ready());
     assert_eq!(new.entries, [entry(2, 3), entry(2, 4)]);
-    assert_eq!(new.committed, [entry(1, 1), entry(1, 2), entry(2, 3), entry(2, 4)]);
+    assert_eq!(work.committed, [entry(1, 1), entry(1, 2), entry(2, 3), entry(2, 4)]);
     assert_eq!(new.hard_state, Some(HardState { term: 2, voted_for: None }));
 }
 
@@ -687,9 +692,9 @@ fn vote_restart_vote(mutants: Mutants) -> (bool, bool) {
     let mut vote = |from| {
         let mut raft = Raft::new(cfg.clone(), disk.clone());
         raft.step(from, Msg::Vote { term: 5, last_index: 0, last_term: 0 });
-        let ready = raft.ready();
-        write(&mut disk, &ready, usize::MAX);
-        ready.messages == [(from, Msg::VoteResp { term: 5, granted: true })]
+        let (writes, work) = halves(raft.ready());
+        write(&mut disk, &writes, usize::MAX);
+        work.messages == [(from, Msg::VoteResp { term: 5, granted: true })]
     };
     (vote(1), vote(2))
 }
@@ -712,7 +717,7 @@ fn a_vote_goes_only_to_a_log_that_is_as_new() {
         let mut raft = Raft::new(config(0, 3), disk.clone());
         raft.step(1, Msg::Vote { term: 3, last_index, last_term });
         let answer = Msg::VoteResp { term: 3, granted };
-        assert_eq!(raft.ready().messages, [(1, answer)], "{last_index} of term {last_term}");
+        assert_eq!(raft.ready().written().messages, [(1, answer)], "{last_index} of term {last_term}");
     }
 }
 
@@ -833,8 +838,8 @@ fn a_silent_follower_costs_one_window_not_the_whole_log_per_heartbeat() {
         c.tick(0);
         c.tick(1);
         c.begin(0);
-        let ready = c.nodes[0].busy.as_ref();
-        for (_, msg) in ready.iter().flat_map(|r| &r.messages).filter(|(to, _)| *to == 2) {
+        let busy = c.nodes[0].busy.as_ref();
+        for (_, msg) in busy.iter().flat_map(|(_, work)| &work.messages).filter(|(to, _)| *to == 2) {
             if let Msg::Append { entries, .. } = msg {
                 assert!(entries.len() <= 4);
                 sent += entries.len();
@@ -1016,7 +1021,7 @@ fn a_follower_that_contradicts_the_leader_for_good_does_not_cause_a_storm() {
     for _ in 0..ELECTION / 2 {
         leader.tick();
         while leader.has_ready() {
-            for (_, msg) in leader.ready().messages.into_iter().filter(|(to, _)| *to == 1) {
+            for (_, msg) in leader.ready().written().messages.into_iter().filter(|(to, _)| *to == 1) {
                 sent += 1;
                 assert!(sent < 50, "they argue forever");
                 let answer = match msg {
@@ -1352,9 +1357,9 @@ fn a_late_snapshot_changes_neither_term_nor_leader() {
     raft.step(1, append(3, (0, 0), vec![entry(1, 1)], 0));
     drain(&mut raft);
     raft.step(2, late);
-    let ready = drain(&mut raft).pop().unwrap();
-    assert_eq!((ready.snapshot, raft.term(), raft.leader()), (Some(snapshot), 3, Some(1)));
-    assert_eq!(ready.messages, [(2, Msg::SnapshotResp { term: 3, match_index: 9, round: 0 })]);
+    let work = drain(&mut raft).pop().unwrap();
+    assert_eq!((work.snapshot, raft.term(), raft.leader()), (Some(snapshot), 3, Some(1)));
+    assert_eq!(work.messages, [(2, Msg::SnapshotResp { term: 3, match_index: 9, round: 0 })]);
 }
 
 #[test]
@@ -1382,14 +1387,14 @@ fn a_snapshot_that_races_appends_never_loses_entries() {
 
     // A conflicting one replaces everything, also while a write of the old log is outstanding.
     raft.step(1, append(3, (6, 1), vec![entry(1, 7)], 5));
-    let outstanding = raft.ready();
-    assert_eq!((outstanding.entries.len(), outstanding.committed.len()), (1, 1));
+    let (writes, work) = halves(raft.ready());
+    assert_eq!((writes.entries.len(), work.committed.len()), (1, 1));
     raft.step(1, snapshot(7, 2));
     raft.step(1, append(3, (7, 2), vec![entry(3, 8)], 8));
     raft.advance();
-    let ready = raft.ready();
-    assert_eq!(ready.snapshot.map(|s| s.last_index), Some(7));
-    assert_eq!((ready.entries, ready.committed), (vec![entry(3, 8)], vec![entry(3, 8)]));
+    let (writes, work) = halves(raft.ready());
+    assert_eq!(work.snapshot.map(|s| s.last_index), Some(7));
+    assert_eq!((writes.entries, work.committed), (vec![entry(3, 8)], vec![entry(3, 8)]));
     raft.advance();
     assert_eq!((raft.first_index(), raft.applied()), (8, 8));
 
@@ -1500,7 +1505,7 @@ fn a_refusal_of_an_old_term_does_not_confirm_a_read_of_the_new_one() {
         while round < 998 {
             c.tick(0);
             c.begin(0);
-            for (_, msg) in c.nodes[0].busy.iter().flat_map(|ready| &ready.messages) {
+            for (_, msg) in c.nodes[0].busy.iter().flat_map(|(_, work)| &work.messages) {
                 if let Msg::Append { round: sent, .. } = msg {
                     round = *sent;
                 }
@@ -1554,7 +1559,7 @@ fn reads_and_proposals_share_messages() {
         c.propose(0).unwrap();
     }
     c.begin(0);
-    assert_eq!(c.nodes[0].busy.as_ref().unwrap().messages.len(), 2);
+    assert_eq!(c.nodes[0].busy.as_ref().unwrap().1.messages.len(), 2);
     c.settle();
     assert_eq!(c.oracle.answered, 50);
     c.assert_safe();

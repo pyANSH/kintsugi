@@ -347,6 +347,13 @@ kept in `crates/sim/scenarios`.
 - **Work had to go on only after everything was repaired.** A cluster that needs all of its nodes for a majority looked
   healthy. Now the work also has to go on while a minority is down or cut off, and about every fourth universe ends like
   that. [`a_minority_that_stays_down_is_no_excuse`, `work_goes_on_while_a_minority_is_down_and_links_are_cut`]
+- **The real node could have sent before it had written, and every check would have passed.** The simulator tests the
+  order "write, fsync, send" in its own loop. The node and the local store have loops of their own. With the messages
+  sent first in the node, which is the planted bug AckBeforeFsync, all tests and one minute of `kin torture` passed.
+  Raft now hands out the messages, the committed entries and the reads only when the host says that the rest is written,
+  and that ends its access to what it had to write. The wrong order does not compile any more, in any of the three
+  loops.
+  [the second example of `Ready`, which must not compile]
 
 ## Planted bugs
 
@@ -387,3 +394,10 @@ Some paths are never taken in the simulator. Unit tests in `crates/core/tests/en
   more of each, and no universe is that large.
 - A worker reports a step again that is finished or in doubt. The workers of the simulator report each attempt once.
 - An agent contradicts its journal. The agents of the simulator never change their minds.
+
+The hunter runs Raft and the engine as they are, but not the node around them. What remains unproven there:
+
+- **The loops of the node and of the local store.** The compiler keeps them from sending first and writing later, but
+  not from saying "written" without having written. The tests of the loop have a few histories written by hand, and
+  `kin torture` tries only what happens to happen on one machine. Neither can repeat a run from its seed.
+- **The network, the workers and the ledger of a real cluster.** They are other code than in the simulator.

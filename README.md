@@ -161,9 +161,10 @@ What it does not do:
 
 ## How it was tested
 
-The code of Raft and the engine reads no clock and does no input or output by itself. So the same code runs in the real
-cluster and in a simulator that loses messages, tears disk writes, and stops and freezes processes, with every run
-repeatable from its seed.
+The code of Raft and the engine reads no clock and does no input or output by itself. So the same Raft and engine run in
+the real cluster and in a simulator that loses messages, tears disk writes, and stops and freezes processes, with every
+run repeatable from its seed. The simulator has its own disk, network and workers. Those of the real cluster are other
+code, with tests of their own.
 
 - **Tests:** about 300 for the Rust code and 38 for the page, all passing. One more needs `-- --ignored`: it compares
   the WebAssembly with the native build.

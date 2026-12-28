@@ -3,7 +3,7 @@
 //! Only `sync` puts records on the platter for sure. Power loss drops the cache, or leaves the first few cached
 //! records behind with the next one half written, which recovery has to notice by its checksum. Or all of them
 //! made it, and only the news of that did not.
-use kintsugi_core::raft::{Durable, Entry, HardState, Index, Ready, Snapshot, Term};
+use kintsugi_core::raft::{Durable, Entry, HardState, Index, Snapshot, Term, Writes};
 use kintsugi_core::rng::Rng;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::ops::Deref;
@@ -105,15 +105,15 @@ pub struct Disk {
 }
 
 impl Disk {
-    /// Buffers what `ready` wants stored: snapshot, entries, hard state, in that order.
-    pub fn write(&mut self, ready: &Ready) {
-        if let Some(snapshot) = &ready.snapshot {
+    /// Buffers the snapshot, the entries and the hard state, in that order.
+    pub fn write(&mut self, writes: &Writes) {
+        if let Some(snapshot) = &writes.snapshot {
             self.push(Record::Install(Shared::new(snapshot.clone())));
         }
-        for entry in &ready.entries {
+        for entry in &writes.entries {
             self.push(Record::Entry(Shared::new(entry.clone())));
         }
-        if let Some(hs) = ready.hard_state {
+        if let Some(hs) = writes.hard_state {
             self.push(Record::HardState(hs));
         }
     }
@@ -261,12 +261,12 @@ mod tests {
         Entry { term, index, payload: Payload::Cmd(Envelope { client: 1, seq: index, now: 0, cmd }) }
     }
 
-    fn append(term: Term, indexes: std::ops::RangeInclusive<Index>) -> Ready {
-        Ready { entries: indexes.map(|i| entry(term, i)).collect(), ..Ready::default() }
+    fn append(term: Term, indexes: std::ops::RangeInclusive<Index>) -> Writes {
+        Writes { entries: indexes.map(|i| entry(term, i)).collect(), ..Writes::default() }
     }
 
-    fn vote(term: Term) -> Ready {
-        Ready { hard_state: Some(HardState { term, voted_for: Some(1) }), ..Ready::default() }
+    fn vote(term: Term) -> Writes {
+        Writes { hard_state: Some(HardState { term, voted_for: Some(1) }), ..Writes::default() }
     }
 
     fn snapshot(last_index: Index) -> Snapshot {
@@ -333,7 +333,7 @@ mod tests {
         assert_eq!(terms(&d), [(4, 1), (5, 1)]);
         assert!(disk.holds(2, 1));
 
-        disk.write(&Ready { snapshot: Some(snapshot(9)), ..append(2, 10..=10) });
+        disk.write(&Writes { snapshot: Some(snapshot(9)), ..append(2, 10..=10) });
         disk.sync();
         assert_eq!(terms(&disk.recover()), [(10, 2)]);
         assert_eq!(disk.durable_index(), 10);
@@ -347,7 +347,7 @@ mod tests {
             disk.write(&append(1, 1..=4));
             disk.write(&vote(1));
             disk.sync();
-            disk.write(&Ready { hard_state: vote(2).hard_state, ..append(2, 3..=6) });
+            disk.write(&Writes { hard_state: vote(2).hard_state, ..append(2, 3..=6) });
             disk.crash(true, &mut Rng::new(seed));
             let torn = disk.has_torn_tail();
 

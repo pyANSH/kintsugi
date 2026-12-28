@@ -4,8 +4,9 @@
 //! Nothing here blocks, waits or fails; the same inputs always give the same outputs.
 //!
 //! The one invariant everything else leans on: **messages leave only in a `Ready` that also carries every
-//! write they promise.** Inputs keep arriving while the host is busy with a `Ready`; what they cause is held
-//! back for the next one. So a node may at any moment be ahead of its disk, but nobody else can ever know.
+//! write they promise**, and the host gets them only for its word that this was written. Inputs keep arriving
+//! while the host is busy with a `Ready`; what they cause is held back for the next one. So a node may at any
+//! moment be ahead of its disk, but nobody else can ever know.
 //!
 //! `election` decides who leads, `replication` moves the log, `log` stores it.
 mod election;
@@ -165,14 +166,14 @@ impl Raft {
         }
     }
 
-    /// Appends to the leader's log. The entry is decided once it comes back in [`Ready::committed`] with the
+    /// Appends to the leader's log. The entry is decided once it comes back in [`Work::committed`] with the
     /// same term and index.
     pub fn propose(&mut self, env: Envelope) -> Result<(Term, Index), NotLeader> {
         self.check_leader()?;
         Ok((self.term, self.append(Payload::Cmd(env))))
     }
 
-    /// Asks for a linearizable read. `ctx` comes back in [`Ready::reads`] or [`Ready::dropped_reads`].
+    /// Asks for a linearizable read. `ctx` comes back in [`Work::reads`] or [`Work::dropped_reads`].
     pub fn read_index(&mut self, ctx: u64) -> Result<(), NotLeader> {
         self.check_leader()?;
         self.enqueue_read(ctx);
@@ -207,20 +208,24 @@ impl Raft {
         // whatever is committed is safe to apply after the fsync.
         let applied = self.applied.max(self.log.base());
         let hard_state = self.persistent_state();
-        let ready = Ready {
+        let writes = Writes {
             snapshot,
             entries: self.log.slice(self.stable + 1, self.log.last_index()).to_vec(),
             hard_state: (hard_state != self.saved).then_some(hard_state),
+        };
+        let work = Work {
             messages: std::mem::take(&mut self.messages),
+            snapshot: None, // `Ready::written` moves it here
             committed: self.log.slice(applied + 1, self.commit).to_vec(),
             reads: std::mem::take(&mut self.confirmed_reads),
             dropped_reads: std::mem::take(&mut self.dropped_reads),
         };
+        let ready = Ready { writes, work };
         if !ready.is_empty() {
             self.saved = hard_state;
             self.in_flight = Some(InFlight {
                 stable: self.log.last_index(),
-                applied: ready.committed.last().map_or(applied, |e| e.index),
+                applied: ready.work.committed.last().map_or(applied, |e| e.index),
             });
         }
         ready

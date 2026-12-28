@@ -21,7 +21,7 @@ pub struct Entry {
     pub payload: Payload,
 }
 
-/// Must be on stable storage before any message of the same `Ready` leaves.
+/// The term and the vote, which a node must never take back.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HardState {
     pub term: Term,
@@ -74,16 +74,29 @@ pub struct Config {
     pub mutants: Mutants,
 }
 
-/// Work for the host, in this order: install `snapshot`, write `entries` and `hard_state`, fsync, send
-/// `messages`, apply `committed`, answer `reads`, then call `Raft::advance`.
+/// What has to be on stable storage before the host does anything else that the same [`Ready`] asks for.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Ready {
+pub struct Writes {
     /// Replaces the engine, the log and the previous snapshot.
     pub snapshot: Option<Snapshot>,
     /// Overwrites the stored log from `entries[0].index` on; whatever was stored after that is gone.
     pub entries: Vec<Entry>,
     pub hard_state: Option<HardState>,
+}
+
+impl Writes {
+    pub fn is_empty(&self) -> bool {
+        self.snapshot.is_none() && self.entries.is_empty() && self.hard_state.is_none()
+    }
+}
+
+/// What the host does once the writes are on stable storage, in this order. After that it calls `Raft::advance`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Work {
     pub messages: Vec<(NodeId, Msg)>,
+    /// It is on disk. Its engine replaces the one of the host.
+    pub snapshot: Option<Snapshot>,
+    /// To be applied to the engine.
     pub committed: Vec<Entry>,
     /// `(ctx, index)`: the read may be answered once the engine has applied `index`.
     pub reads: Vec<(u64, Index)>,
@@ -91,18 +104,55 @@ pub struct Ready {
     pub dropped_reads: Vec<u64>,
 }
 
+/// What Raft wants of its host: first the writes, then the work. A host cannot take the work first, because the writes
+/// are gone when it has it:
+///
+/// ```
+/// # use kintsugi_core::raft::{Ready, Work, Writes};
+/// fn host(ready: Ready, fsync: impl Fn(&Writes)) -> Work {
+///     if let Some(writes) = ready.writes() {
+///         fsync(writes);
+///     }
+///     ready.written()
+/// }
+/// ```
+///
+/// ```compile_fail,E0382
+/// # use kintsugi_core::raft::{Ready, Work, Writes};
+/// fn host(ready: Ready, fsync: impl Fn(&Writes)) -> Work {
+///     let work = ready.written();
+///     if let Some(writes) = ready.writes() {
+///         fsync(writes);
+///     }
+///     work
+/// }
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[must_use]
+pub struct Ready {
+    pub(super) writes: Writes,
+    pub(super) work: Work,
+}
+
 impl Ready {
     pub fn is_empty(&self) -> bool {
-        self.snapshot.is_none()
-            && self.entries.is_empty()
-            && self.hard_state.is_none()
-            && self.messages.is_empty()
-            && self.committed.is_empty()
-            && self.reads.is_empty()
-            && self.dropped_reads.is_empty()
+        self.writes.is_empty() && self.work == Work::default()
     }
-    pub fn needs_sync(&self) -> bool {
-        self.snapshot.is_some() || !self.entries.is_empty() || self.hard_state.is_some()
+
+    /// `None`: nothing has to be written.
+    pub fn writes(&self) -> Option<&Writes> {
+        Some(&self.writes).filter(|writes| !writes.is_empty())
+    }
+
+    /// By this call the host says that the writes, if there are any, are on stable storage. In return it gets the work.
+    pub fn written(self) -> Work {
+        Work { snapshot: self.writes.snapshot, ..self.work }
+    }
+
+    /// Breaks the order on purpose, for `Mutant::AckBeforeFsync`.
+    #[cfg(feature = "mutants")]
+    pub fn messages_before_the_fsync(&mut self) -> Vec<(NodeId, Msg)> {
+        std::mem::take(&mut self.work.messages)
     }
 }
 

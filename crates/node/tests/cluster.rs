@@ -2,7 +2,7 @@
 use kintsugi_core::engine::{
     Command, Envelope, Query, QueryReply, Reply, Run, RunStatus, StepKind, StepRecord, StepState,
 };
-use kintsugi_core::raft::{Entry, HardState, Msg, NodeId, Payload, Ready};
+use kintsugi_core::raft::{Entry, HardState, Msg, NodeId, Payload, Writes};
 use kintsugi_node::client::{Client, Error};
 use kintsugi_node::cluster::{self, free_ports, Cluster, Home};
 use kintsugi_node::crc::crc32c;
@@ -89,7 +89,7 @@ impl Nodes {
             Entry { term: 1, index: n, payload: Payload::Cmd(envelope) }
         };
         let hard_state = Some(HardState { term: 1, voted_for: Some(1) });
-        storage.save(&Ready { hard_state, entries: (1..=runs).map(entry).collect(), ..Ready::default() }).unwrap();
+        storage.save(&Writes { hard_state, entries: (1..=runs).map(entry).collect(), ..Writes::default() }).unwrap();
         Nodes { home, cluster, token, running: BTreeMap::new() }
     }
 
@@ -103,7 +103,7 @@ impl Nodes {
         let tick = Envelope { client: 0, seq: 0, now: hour.as_millis() as u64, cmd: Command::Tick };
         let Entry { term, index, .. } = *durable.entries.last().unwrap();
         let entry = Entry { term, index: index + 1, payload: Payload::Cmd(tick) };
-        storage.save(&Ready { entries: vec![entry], ..Ready::default() }).unwrap();
+        storage.save(&Writes { entries: vec![entry], ..Writes::default() }).unwrap();
         drop(storage);
         nodes.run(1, &[]);
         nodes

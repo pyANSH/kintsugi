@@ -1,6 +1,6 @@
 //! What the disk may do to a node, and what the node must make of it.
 use kintsugi_core::engine::{Command, Engine, Envelope};
-use kintsugi_core::raft::{Durable, Entry, HardState, Payload, Ready, Snapshot};
+use kintsugi_core::raft::{Durable, Entry, HardState, Payload, Snapshot, Writes};
 use kintsugi_core::rng::Rng;
 use kintsugi_node::storage::{Error, Options, Storage};
 use std::collections::BTreeSet;
@@ -65,37 +65,37 @@ fn vote(term: u64, voted_for: u8) -> Option<HardState> {
     Some(HardState { term, voted_for: Some(voted_for) })
 }
 
-fn append(entries: impl IntoIterator<Item = Entry>) -> Ready {
-    Ready { entries: entries.into_iter().collect(), ..Ready::default() }
+fn append(entries: impl IntoIterator<Item = Entry>) -> Writes {
+    Writes { entries: entries.into_iter().collect(), ..Writes::default() }
 }
 
 /// The contract of storage, as a plain value.
 #[derive(Clone)]
 enum Step {
-    Save(Ready),
+    Save(Writes),
     Compact(Snapshot),
 }
 
 impl Step {
     fn run(&self, storage: &mut Storage) -> Result<(), Error> {
         match self {
-            Step::Save(ready) => storage.save(ready),
+            Step::Save(writes) => storage.save(writes),
             Step::Compact(snap) => storage.compact(snap),
         }
     }
 
     fn model(&self, d: &mut Durable) {
         match self {
-            Step::Save(ready) => {
-                if let Some(snap) = &ready.snapshot {
+            Step::Save(writes) => {
+                if let Some(snap) = &writes.snapshot {
                     d.snapshot = Some(snap.clone());
                     d.entries.clear();
                 }
-                if let Some(first) = ready.entries.first() {
+                if let Some(first) = writes.entries.first() {
                     d.entries.retain(|e| e.index < first.index);
-                    d.entries.extend(ready.entries.iter().cloned());
+                    d.entries.extend(writes.entries.iter().cloned());
                 }
-                d.hard_state = ready.hard_state.unwrap_or(d.hard_state);
+                d.hard_state = writes.hard_state.unwrap_or(d.hard_state);
             }
             Step::Compact(snap) => {
                 d.entries.retain(|e| e.index > snap.last_index);
@@ -114,20 +114,20 @@ impl Step {
             let at = &d.entries[rng.range(0, last - base) as usize];
             return Step::Compact(snapshot(at.index, at.term));
         }
-        let mut ready = Ready::default();
+        let mut writes = Writes::default();
         if term == 0 || rng.chance(200_000) {
             term += 1;
-            ready.hard_state = vote(term, rng.range(1, 4) as u8);
+            writes.hard_state = vote(term, rng.range(1, 4) as u8);
         }
         let mut first = if rng.chance(200_000) { rng.range(base + 1, last + 2) } else { last + 1 };
         if rng.chance(50_000) {
             let index = rng.range(base + 1, last + 9);
-            ready.snapshot = Some(snapshot(index, term));
+            writes.snapshot = Some(snapshot(index, term));
             first = index + 1;
         }
         let count = rng.range(0, 5);
-        ready.entries = (first..first + count).map(|i| entry(i, term, rng.range(0, 700) as usize)).collect();
-        Step::Save(ready)
+        writes.entries = (first..first + count).map(|i| entry(i, term, rng.range(0, 700) as usize)).collect();
+        Step::Save(writes)
     }
 }
 
@@ -157,7 +157,7 @@ fn the_log_goes_on_while_a_snapshot_is_written() {
     assert_eq!((durable.snapshot, durable.entries), (Some(snapshot(10, 1)), entries[10..].to_vec()));
 
     let folder = storage.folder();
-    storage.save(&Ready { snapshot: Some(snapshot(40, 2)), ..Ready::default() }).unwrap();
+    storage.save(&Writes { snapshot: Some(snapshot(40, 2)), ..Writes::default() }).unwrap();
     storage.fold(folder.write(&snapshot(20, 1)).unwrap()).unwrap();
     drop(storage);
     assert_eq!(files(&dir).iter().filter(|name| name.contains("snap")).count(), 1);
@@ -209,10 +209,10 @@ fn what_was_saved_is_read_back() {
 fn nothing_is_written_when_nothing_must_be() {
     let dir = fresh("nothing");
     let mut storage = create(&dir);
-    storage.save(&Ready { hard_state: vote(1, 2), ..append([entry(1, 1, 5)]) }).unwrap();
+    storage.save(&Writes { hard_state: vote(1, 2), ..append([entry(1, 1, 5)]) }).unwrap();
     let before = fs::metadata(newest_segment(&dir)).unwrap().len();
-    storage.save(&Ready { committed: vec![entry(1, 1, 5)], reads: vec![(1, 1)], ..Ready::default() }).unwrap();
-    storage.save(&Ready { hard_state: vote(1, 2), ..Ready::default() }).unwrap();
+    storage.save(&Writes::default()).unwrap();
+    storage.save(&Writes { hard_state: vote(1, 2), ..Writes::default() }).unwrap();
     assert_eq!(fs::metadata(newest_segment(&dir)).unwrap().len(), before);
 }
 
@@ -226,14 +226,14 @@ fn five_saves(name: &str) -> (PathBuf, Vec<(u64, Durable)>) {
         history.push((fs::metadata(newest_segment(&dir)).unwrap().len(), state.clone()));
     };
     note(&state);
-    for ready in [
-        Ready { hard_state: vote(1, 1), ..append([entry(1, 1, 3), entry(2, 1, 3)]) },
+    for writes in [
+        Writes { hard_state: vote(1, 1), ..append([entry(1, 1, 3), entry(2, 1, 3)]) },
         append([entry(3, 1, 1)]),
-        Ready { hard_state: vote(2, 3), ..Ready::default() },
+        Writes { hard_state: vote(2, 3), ..Writes::default() },
         append([entry(2, 2, 4), entry(3, 2, 0)]),
         append([entry(4, 2, 2)]),
     ] {
-        run(&mut storage, &mut state, Step::Save(ready));
+        run(&mut storage, &mut state, Step::Save(writes));
         note(&state);
     }
     (dir, history)
@@ -256,7 +256,7 @@ fn a_tail_torn_at_any_byte_is_cut() {
 
         // The node carries on over the scar.
         let mut state = read;
-        run(&mut storage, &mut state, Step::Save(Ready { hard_state: vote(9, 1), ..Ready::default() }));
+        run(&mut storage, &mut state, Step::Save(Writes { hard_state: vote(9, 1), ..Writes::default() }));
         drop(storage);
         assert_eq!(open(&dir).unwrap().1, state);
     }
@@ -393,7 +393,7 @@ fn an_emptied_directory_is_not_a_new_voter() {
     assert!(matches!(open(&dir), Err(Error::NotInitialised(_))));
     assert!(!dir.exists());
     let mut storage = create(&dir);
-    storage.save(&Ready { hard_state: vote(3, 2), ..Ready::default() }).unwrap();
+    storage.save(&Writes { hard_state: vote(3, 2), ..Writes::default() }).unwrap();
     drop(storage);
 
     // The flag does no harm to a node that has data.
@@ -451,9 +451,9 @@ fn requests_that_would_break_the_log_are_refused() {
     let mut storage = create(&dir);
     let mut state = Durable::default();
     let six = append((1..=6).map(|i| entry(i, 4, 1)));
-    run(&mut storage, &mut state, Step::Save(Ready { hard_state: vote(4, 1), ..six }));
+    run(&mut storage, &mut state, Step::Save(Writes { hard_state: vote(4, 1), ..six }));
     run(&mut storage, &mut state, Step::Compact(snapshot(3, 4)));
-    let hard_state = |hard_state| Ready { hard_state, ..Ready::default() };
+    let hard_state = |hard_state| Writes { hard_state, ..Writes::default() };
     for bad in [
         append([entry(8, 4, 1)]),
         append([entry(3, 4, 1)]),
@@ -461,8 +461,8 @@ fn requests_that_would_break_the_log_are_refused() {
         hard_state(vote(3, 1)),
         hard_state(vote(4, 2)),
         hard_state(Some(HardState { term: 4, voted_for: None })),
-        Ready { snapshot: Some(snapshot(2, 4)), ..Ready::default() },
-        Ready { snapshot: Some(snapshot(9, 4)), ..append([entry(7, 4, 1)]) },
+        Writes { snapshot: Some(snapshot(2, 4)), ..Writes::default() },
+        Writes { snapshot: Some(snapshot(9, 4)), ..append([entry(7, 4, 1)]) },
     ] {
         assert!(matches!(storage.save(&bad), Err(Error::Misuse(_))), "{bad:?}");
     }
@@ -539,8 +539,8 @@ fn kill_nine() {
             let step = Step::random(next, &state);
             let (mut done, mut half) = (state.clone(), state.clone());
             step.model(&mut done);
-            if let Step::Save(ready) = &step {
-                Step::Save(Ready { entries: vec![], ..ready.clone() }).model(&mut half);
+            if let Step::Save(writes) = &step {
+                Step::Save(Writes { entries: vec![], ..writes.clone() }).model(&mut half);
             }
             assert!(read == done || read == half, "kill {kills}: lost something acknowledged before step {next}");
             state = read;

@@ -282,24 +282,25 @@ impl Core {
         loop {
             while self.raft.has_ready() {
                 let ready = self.raft.ready();
-                if ready.needs_sync() {
-                    block_in_place(|| self.storage.save(&ready))?;
+                if let Some(writes) = ready.writes() {
+                    block_in_place(|| self.storage.save(writes))?;
+                    let snapshot_end = writes.snapshot.as_ref().map(|s| s.last_index);
+                    self.durable = writes.entries.last().map(|e| e.index).or(snapshot_end).unwrap_or(self.durable);
                 }
-                let snapshot_end = ready.snapshot.as_ref().map(|s| s.last_index);
-                self.durable = ready.entries.last().map(|e| e.index).or(snapshot_end).unwrap_or(self.durable);
-                for (to, msg) in ready.messages {
+                let work = ready.written();
+                for (to, msg) in work.messages {
                     self.peers.send(to, msg);
                 }
-                if let Some(snapshot) = ready.snapshot {
+                if let Some(snapshot) = work.snapshot {
                     self.engine = snapshot.engine;
                     self.takeovers = stats(&self.engine).takeovers;
                 }
-                for entry in &ready.committed {
+                for entry in &work.committed {
                     self.apply(entry);
                 }
                 self.now();
-                self.confirmed.extend(ready.reads);
-                for ctx in ready.dropped_reads {
+                self.confirmed.extend(work.reads);
+                for ctx in work.dropped_reads {
                     if let Some((_, reply)) = self.reads.remove(&ctx) {
                         let _ = reply.send(Err(NotLeader { leader: self.raft.leader() }));
                     }

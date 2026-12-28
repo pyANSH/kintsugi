@@ -13,8 +13,9 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-kintsugi-core = { workspace = true, features = ["mutants"] }
-kintsugi-sim.workspace = true
+kintsugi-core.workspace = true
+# With the bugs that can be planted in the page. This switches them on in the core too.
+kintsugi-sim = { workspace = true, features = ["mutants"] }
 serde.workspace = true
 serde_json.workspace = true
 

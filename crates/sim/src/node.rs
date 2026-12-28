@@ -5,8 +5,9 @@ use crate::net::{Addr, Ask, Body, Told};
 use crate::op::Micros;
 use crate::world::World;
 use kintsugi_core::engine::{ClientId, Command, Engine, Envelope, HostClock, Millis, Reply};
+#[cfg(feature = "mutants")]
 use kintsugi_core::mutants::Mutant;
-use kintsugi_core::raft::{Config, Entry, Index, NodeId, Payload, Raft, Ready, Role, Snapshot, Term};
+use kintsugi_core::raft::{Config, Entry, Index, Msg, NodeId, Payload, Raft, Ready, Role, Snapshot, Term, Work};
 use kintsugi_core::rng::Rng;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -191,10 +192,11 @@ impl Node {
         Some(clock.now(wall, steady, live.engine.clock()))
     }
 
+    /// Starts to write. `World::disk_done` hears when it is on the disk.
     fn write(&mut self, ctx: &mut Ctx, job: Job) {
         let Some(live) = &mut self.live else { return };
         match &job {
-            Job::Store(ready) => self.disk.write(ready),
+            Job::Store(ready) => self.disk.write(ready.writes().expect("only what has to be written is a job")),
             Job::Compact(snapshot) => self.disk.compact(Snapshot::clone(snapshot)),
         }
         live.job = Some(job);
@@ -337,14 +339,15 @@ impl World {
         node.disk.sync();
         match job {
             Job::Store(ready) => {
-                if let Some(first) = ready.entries.first().map(|e| e.index) {
+                let entries = ready.writes().map_or(&[][..], |writes| &writes.entries);
+                if let Some(first) = entries.first().map(|e| e.index) {
                     let before = node.disk.term_at(first - 1);
-                    self.ctx.check.written(self.ctx.now, id, &ready.entries, before);
+                    self.ctx.check.written(self.ctx.now, id, entries, before);
                     if first <= old_end {
                         self.check_copies(first);
                     }
                 }
-                self.finish(id, *ready);
+                self.finish(id, ready.written());
             }
             Job::Compact(snapshot) => {
                 self.ctx.story.compacted(self.ctx.now, id, snapshot.last_index);
@@ -369,36 +372,43 @@ impl World {
                 node.write(&mut self.ctx, Job::Compact(Box::new(snapshot)));
                 break;
             }
-            let mut ready = live.raft.ready();
-            if ready.needs_sync() {
-                if self.ctx.mutants.has(Mutant::AckBeforeFsync) {
-                    self.send_all(id, &mut ready);
-                }
+            let ready = live.raft.ready();
+            #[cfg(feature = "mutants")]
+            let ready = self.ack_before_fsync(id, ready);
+            if ready.writes().is_some() {
                 self.nodes[usize::from(id)].write(&mut self.ctx, Job::Store(Box::new(ready)));
                 break;
             }
-            self.finish(id, ready);
+            self.finish(id, ready.written());
         }
         self.watch_leader(id);
     }
 
-    fn send_all(&mut self, id: NodeId, ready: &mut Ready) {
-        for (to, msg) in ready.messages.drain(..) {
+    #[cfg(feature = "mutants")]
+    fn ack_before_fsync(&mut self, id: NodeId, mut ready: Ready) -> Ready {
+        if self.ctx.mutants.has(Mutant::AckBeforeFsync) && ready.writes().is_some() {
+            self.send_all(id, ready.messages_before_the_fsync());
+        }
+        ready
+    }
+
+    fn send_all(&mut self, id: NodeId, messages: Vec<(NodeId, Msg)>) {
+        for (to, msg) in messages {
             self.ctx.send(Addr::Node(id), Addr::Node(to), Body::Raft(msg));
         }
     }
 
-    /// The second half of a `Ready`: everything that had to wait for the disk.
-    fn finish(&mut self, id: NodeId, mut ready: Ready) {
-        self.send_all(id, &mut ready);
+    /// Everything that had to wait for the disk.
+    fn finish(&mut self, id: NodeId, work: Work) {
+        self.send_all(id, work.messages);
         let term = self.nodes[usize::from(id)].live.as_ref().map_or(0, |live| live.raft.term());
-        for entry in &ready.committed {
+        for entry in &work.committed {
             if self.ctx.check.decided(self.ctx.now, id, term, entry) {
                 self.check_copies(entry.index);
             }
         }
         let (node, ctx) = (&mut self.nodes[usize::from(id)], &mut self.ctx);
-        if let (Some(snapshot), Some(live)) = (ready.snapshot, &mut node.live) {
+        if let (Some(snapshot), Some(live)) = (work.snapshot, &mut node.live) {
             live.engine = Arc::new(snapshot.engine);
             live.applied = snapshot.last_index;
             live.waiting = live.waiting.split_off(&(live.applied + 1));
@@ -407,17 +417,17 @@ impl World {
                 node.compare(ctx);
             }
         }
-        for entry in &ready.committed {
+        for entry in &work.committed {
             node.apply(ctx, entry);
         }
         let Some(live) = &mut node.live else { return };
-        for (read, index) in ready.reads {
+        for (read, index) in work.reads {
             if let Some(read) = live.reads.get_mut(&read) {
                 read.index = Some(index);
                 ctx.check.confirmed(ctx.now, id, live.raft.term(), read.newest);
             }
         }
-        for read in ready.dropped_reads {
+        for read in work.dropped_reads {
             if let Some(read) = live.reads.remove(&read) {
                 read.caller.tell(ctx, id, Told::NotLeader(live.raft.leader()));
             }

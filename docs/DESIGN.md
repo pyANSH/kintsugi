@@ -17,7 +17,10 @@ Kill it and it shatters. Restart it and it comes back with one more gold seam.
 | `node` | the real thing, binary `kin`: TCP, files, fsync, HTTP, MCP, workers, torture test | all of it |
 | `web/` | the lab page, one self-contained HTML file | browser |
 
-One rule makes this work: **the code tested in the simulator is the code that runs for real.** `core` is sans-IO.
+One rule makes this work: `core` does no IO, so **the Raft and the engine tested in the simulator are the ones that run
+for real.** That is true for `core` and for the agents only. What is around them exists twice: the loop that does what
+Raft asks for, the disk, the network, the workers and the services. A hunt says nothing about the real ones. They have
+tests of their own in `crates/node`, and `kin torture`.
 
 ## Guarantees, and what they cost
 
@@ -43,8 +46,12 @@ election, ReadIndex, snapshots and compaction, leader steps down when it has not
 timeout (check-quorum). A cluster has 1, 3, 5 or 7 nodes for as long as it exists: changing that live is not
 implemented.
 
-`Ready` is the boundary with the host. Order: snapshot, entries, hard state, fsync, messages, apply, reads, `advance`.
-With `AckBeforeFsync` the *host* (simulator) sends messages before the fsync completes; the mutant lives in the sim.
+`Ready` is the boundary with the host, and it has two halves. `writes()` is what has to be on disk: snapshot, entries,
+hard state. `written()` is how the host says that it is there, and only that hands out the rest: messages, the installed
+snapshot, entries to apply, reads. After those comes `advance`. The call uses up the `Ready`, so a host that sends first
+and writes later does not compile. This holds for all three hosts: the simulator, the node and the local store. It
+cannot stop a host that calls `written()` without having written. `AckBeforeFsync` lives in the simulator and gets its
+messages through a function that exists only with the feature `mutants`.
 
 ## Engine
 
@@ -188,8 +195,8 @@ Rewinding restores the nearest checkpoint and replays the recorded ops. Checkpoi
 
 `kin node|worker|ledger|up|down|status|submit|runs|show|signal|torture|hunt|replay|mcp|hook|run|lab`. Storage:
 append-only segments with length and CRC-32C per write, fsync, torn-tail recovery, snapshot written to a temporary file
-then renamed. Peers over TCP with length-prefixed postcard frames. Clients over HTTP JSON; `GET /v1/live` streams `View`
-by server-sent events.
+then renamed. Peers over TCP with length-prefixed postcard
+frames. Clients over HTTP JSON; `GET /v1/live` streams `View` by server-sent events.
 
 - `kin up` makes the data folders of a new cluster before its first node starts, and never again. An empty folder is from
   then on a lost disk, and its node does not vote. `up` and `down` take turns in a folder: only one of them runs at a time.
