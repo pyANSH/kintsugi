@@ -213,6 +213,10 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
   settings of the user out. [`a_worker_with_claude_uses_the_subscription_or_nothing`]
 - **After an upgrade a running `kin lab` could break a node and not mend it.** It looked for its program under a name
   that now belonged to another file. [`a_lab_whose_program_was_replaced_can_still_mend`]
+- **The printed command for an approval could reach another cluster.** `kin --home X submit refund --wait` printed
+  `kin signal 3 approve yes`, without the `--home`. Typed like that, it went to run 3 of the default cluster, or of the
+  store of Claude Code. The command now always names its cluster.
+  [`a_submission_that_waits_says_what_for_and_outlasts_an_outage`]
 
 ## Claude Code sessions and the page
 

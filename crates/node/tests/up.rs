@@ -397,6 +397,8 @@ async fn commands_work_while_a_minority_is_frozen() {
     for args in [&["submit", "reader", "--key=k"][..], &["runs"], &["show", "k"], &["status"]] {
         let (fine, text) = place.kin(args);
         assert!(fine, "{args:?}: {text}");
+        // The two nodes are silent, not the cluster.
+        assert!(!text.contains("the cluster does not answer"), "{text}");
     }
 }
 
@@ -554,8 +556,10 @@ fn a_submission_that_waits_says_what_for_and_outlasts_an_outage() {
     let (mut paused, said) = follow(&place, &["submit", "research", "--budget=1", "--wait"]);
     until("a word about the budget", || said().contains("budget of 1 tokens is used up"));
     let text = said();
-    let command: Vec<_> = text.split_once("kin signal ").unwrap().1.split_whitespace().take(3).collect();
-    assert!(place.kin(&["show", command[0]]).1.contains("kin signal"));
+    // A default cluster has a run of that number too, so the command names this one.
+    let here = format!("kin signal --home '{}' ", place.0 .0.display());
+    let command: Vec<_> = text.split_once(&here).expect(&text).1.split_whitespace().take(3).collect();
+    assert!(place.kin(&["show", command[0]]).1.contains(&here));
     place.signal("node1", Signal::SIGSTOP);
     until("a word about the silence", || said().contains("was accepted"));
     assert!(paused.try_wait().unwrap().is_none(), "{}", said());

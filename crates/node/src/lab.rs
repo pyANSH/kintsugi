@@ -59,7 +59,11 @@ const PATIENCE: Duration = Duration::from_secs(5);
 const START: Duration = Duration::from_secs(20);
 
 pub async fn main(home: &Home, page: PathBuf, port: u16) -> Result<()> {
-    fs::metadata(&page).await.map_err(|e| format!("{}: {e}. Build the page first, or give --page", page.display()))?;
+    fs::metadata(&page).await.map_err(|e| {
+        let page = page.display();
+        format!("{page}: {e}. Build the page as README.md says, and start this in the folder of the \
+                 repository, or give --page")
+    })?;
     let mut router = Router::new();
     let mut address = String::new();
     if home.config().exists() {
@@ -77,7 +81,9 @@ pub async fn main(home: &Home, page: PathBuf, port: u16) -> Result<()> {
         router = router.route("/", get(move || show(page.clone(), None)));
         println!("no cluster in {}, so there is only the simulation; `kin up` starts one", home.0.display());
     }
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await.map_err(|e| format!("port {port}: {e}"))?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+        .await
+        .map_err(|e| format!("port {port}: {e}. --port chooses another"))?;
     println!("http://{}{address}", listener.local_addr()?);
     tokio::select! {
         never = serve(listener, router.layer(middleware::from_fn(only_here))) => match never {},

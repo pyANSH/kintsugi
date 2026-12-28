@@ -10,6 +10,7 @@ use kintsugi_node::client::{self, Client};
 use kintsugi_node::cluster::{self, check_free, vitality, Cluster, Crew, Home, PidFile};
 use kintsugi_node::ledger::{self, Ledger};
 use kintsugi_node::local::{self, random, Local};
+use kintsugi_node::mcp::store::Place;
 use kintsugi_node::storage::{self, Storage};
 use kintsugi_node::worker::{self, Provider};
 // For what is not over with its output. None of them minds a lost reader.
@@ -558,7 +559,7 @@ async fn up(home: &Home, args: Up) -> Result<()> {
     let stopped = if stopped > 0 { format!(", stopped {stopped} workers") } else { String::new() };
     let model = crew.model.map(|m| format!(" {m}")).unwrap_or_default();
     println!(
-        "started {} processes{stopped}, {} nodes answer, {} workers with model answers from {}{model}, files in {}",
+        "started {} processes{stopped}, {} nodes answer, {} workers with the model provider {}{model}, files in {}",
         started.len(),
         cluster.nodes.len(),
         crew.workers,
@@ -613,6 +614,8 @@ async fn status(home: &Home) -> Result<ExitCode> {
                     n.id, n.first_index, n.crashes
                 );
             }
+            // Silent is this node, not the cluster.
+            Err(client::Error::Unavailable(why)) => println!("{:<4}  does not answer: {why}", node.id),
             Err(e) => println!("{:<4}  {e}", node.id),
         }
     }
@@ -634,7 +637,8 @@ async fn status(home: &Home) -> Result<ExitCode> {
 
 async fn submit(home: &Home, args: Submit) -> Result<ExitCode> {
     if agents::agent(&args.agent).is_none() {
-        return Err(format!("there is no agent {}", args.agent).into());
+        let known: Vec<_> = agents::names().collect();
+        return Err(format!("there is no agent {}, only {}", args.agent, known.join(", ")).into());
     }
     let input = match args.input {
         Some(input) => input,
@@ -678,7 +682,7 @@ async fn submit(home: &Home, args: Submit) -> Result<ExitCode> {
         if std::mem::take(&mut silent) {
             eprintln!("the cluster answers again");
         }
-        let wish = wish(&run);
+        let wish = wish(home, &run);
         if wish != told {
             wish.iter().for_each(|wish| eprintln!("{wish}"));
             told = wish;
@@ -698,15 +702,17 @@ async fn submit(home: &Home, args: Submit) -> Result<ExitCode> {
 }
 
 /// What an open run needs from a person before it goes on.
-fn wish(run: &Run) -> Option<String> {
-    let id = run.id;
+fn wish(home: &Home, run: &Run) -> Option<String> {
+    let place = Place::Cluster(home.clone());
     match (&run.status, run.journal.last().map(|s| &s.state)) {
         (RunStatus::Paused, _) => Some(format!(
-            "it is paused, since its budget of {} tokens is used up: kin signal {id} budget {TOKEN_BUDGET} adds more",
-            run.token_budget
+            "it is paused, since its budget of {} tokens is used up: kin signal {} {} budget {TOKEN_BUDGET} adds more",
+            run.token_budget,
+            place.in_a_shell(),
+            run.id
         )),
         (RunStatus::Waiting, Some(StepState::AwaitingSignal { name, .. })) => {
-            Some(format!("it waits for a person: kin signal {id} {name} yes"))
+            Some(format!("it waits for a person. To approve: {}", place.signal_command(run.id, name)))
         }
         _ => None,
     }
@@ -787,7 +793,7 @@ async fn show(home: &Home, which: &str, is_key: bool, json: bool) -> Result<()> 
     }
     match &run.status {
         RunStatus::Done(Ok(text)) | RunStatus::Done(Err(text)) | RunStatus::Cancelled(text) => println!("{text}"),
-        _ => wish(&run).iter().for_each(|wish| println!("{wish}")),
+        _ => wish(home, &run).iter().for_each(|wish| println!("{wish}")),
     }
     Ok(())
 }

@@ -1458,7 +1458,9 @@ fn kin_run_starts_again_until_the_job_is_closed() {
 
     // It is closed, so nothing starts.
     fs::remove_file(dir.0.join("args")).unwrap();
-    assert!(kin_run(&dir.0, script).status.success());
+    let again = kin_run(&dir.0, script);
+    assert!(again.status.success() && again.stdout == b"all good\n");
+    has(String::from_utf8_lossy(&again.stderr), &["was closed before", "another key"]);
     assert!(!dir.0.join("args").exists());
 }
 

@@ -761,10 +761,12 @@ async fn the_lab_answers_to_its_own_name_only() {
         answer = get("localhost").await;
     }
     let strange = get("lab.example.com").await.map(|r| r.status());
+    let second = kin(&home, &["lab", "--port", &port.to_string(), "--page", page.to_str().unwrap()]);
     lab.kill().unwrap();
     lab.wait().unwrap();
     assert_eq!(answer.unwrap().text().await.unwrap(), "<title>lab</title>");
     assert_eq!(strange.unwrap(), StatusCode::FORBIDDEN);
+    assert!(!second.status.success() && text(&second).contains("--port chooses another"), "{}", text(&second));
 }
 
 fn torture(extra: &[&str]) -> Output {

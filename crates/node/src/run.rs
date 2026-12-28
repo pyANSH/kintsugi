@@ -149,9 +149,11 @@ async fn drive(args: Args, home: Option<&Home>, stage: &Stage) -> Result<ExitCod
     let mut journal = Journal::new(Store::open(place)?);
     tokio::spawn(on_ctrl_z(journal.store.closer()));
     // Now it has to answer. Later it may be away for a while.
-    if let Some(run) = journal.store.run_by_key(&args.key).await? {
-        is_same_job(&journal, &run, goal)?;
+    let before = journal.store.run_by_key(&args.key).await?;
+    if let Some(run) = &before {
+        is_same_job(&journal, run, goal)?;
     }
+    let was_closed = before.is_some_and(|run| matches!(run.status, RunStatus::Done(_)));
 
     // In a row, without a finished step in between.
     let (mut restarts, mut refusals, mut done_before) = (0, 0, 0);
@@ -166,7 +168,7 @@ async fn drive(args: Args, home: Option<&Home>, stage: &Stage) -> Result<ExitCod
         match job.as_ref().map(|run| &run.status) {
             Some(RunStatus::Done(Ok(result))) => {
                 println!("{result}");
-                say("job closed");
+                say(if was_closed { "this job was closed before. Other work needs another key" } else { "job closed" });
                 return Ok(ExitCode::SUCCESS);
             }
             Some(RunStatus::Done(Err(why))) => return Err(format!("the job failed: {why}").into()),
