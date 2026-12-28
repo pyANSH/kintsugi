@@ -121,6 +121,11 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Says in the error which file or folder it is about. The system leaves that out.
+pub fn at(path: &Path) -> impl FnOnce(io::Error) -> io::Error + '_ {
+    move |e| io::Error::new(e.kind(), format!("{}: {e}", path.display()))
+}
+
 /// Makes the folder and those above it that are missing.
 pub fn make_dir(dir: &Path, mode: u32) -> io::Result<()> {
     let missing = dir.ancestors().take_while(|dir| *dir != Path::new("") && !dir.exists());

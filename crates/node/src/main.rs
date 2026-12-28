@@ -14,8 +14,8 @@ use kintsugi_node::mcp::store::Place;
 use kintsugi_node::storage::{self, Storage};
 use kintsugi_node::worker::{self, Provider};
 // For what is not over with its output. None of them minds a lost reader.
+use kintsugi_node::{count, hook, lab, mcp, run, server, torture, Error, Result};
 use kintsugi_node::{eprint, eprintln, println as tell};
-use kintsugi_node::{hook, lab, mcp, run, server, torture, Error, Result};
 use kintsugi_sim::agents::{self, TOKEN_BUDGET};
 use kintsugi_sim::hunt;
 use kintsugi_sim::op::Scenario;
@@ -443,10 +443,10 @@ fn found(home: &Home, args: &Up) -> Result<Cluster> {
         .into()),
         Some(cluster) if exists && as_wanted(&cluster) => Ok(cluster),
         Some(cluster) if exists => Err(format!(
-            "the cluster in {} has {} nodes, and its first port is that of {}. This is fixed: leave out --nodes and \
-             --port, or use another --home",
+            "the cluster in {} has {}, and its first port is that of {}. This is fixed: leave out --nodes and --port, \
+             or use another --home",
             home.0.display(),
-            cluster.nodes.len(),
+            count(cluster.nodes.len(), "node", "nodes"),
             cluster.ledger
         )
         .into()),
@@ -481,7 +481,7 @@ fn crew(last: Option<&Crew>, args: &Up) -> Crew {
 }
 
 async fn up(home: &Home, args: Up) -> Result<()> {
-    fs::create_dir_all(&home.0)?;
+    fs::create_dir_all(&home.0).map_err(|e| format!("{}: {e}", home.0.display()))?;
     let locked = home.lock()?;
     let cluster = found(home, &args)?;
     let token = cluster::token(&home.token())?;
@@ -494,7 +494,7 @@ async fn up(home: &Home, args: Up) -> Result<()> {
     for (name, _) in home.processes()? {
         let id: Option<u64> = name.strip_prefix("worker").and_then(|id| id.parse().ok());
         if id.is_some_and(|id| !same || id > crew.workers.into()) {
-            stopped += u32::from(locked.stop(&name)?);
+            stopped += usize::from(locked.stop(&name)?);
         }
     }
     home.save_crew(&crew)?;
@@ -556,13 +556,16 @@ async fn up(home: &Home, args: Up) -> Result<()> {
             _ => sleep(Duration::from_millis(100)).await,
         }
     }
-    let stopped = if stopped > 0 { format!(", stopped {stopped} workers") } else { String::new() };
+    let stopped = match stopped {
+        0 => String::new(),
+        n => format!(", stopped {}", count(n, "worker", "workers")),
+    };
     let model = crew.model.map(|m| format!(" {m}")).unwrap_or_default();
     println!(
-        "started {} processes{stopped}, {} nodes answer, {} workers with the model provider {}{model}, files in {}",
-        started.len(),
-        cluster.nodes.len(),
-        crew.workers,
+        "started {}{stopped}, {}, {} with the model provider {}{model}, files in {}",
+        count(started.len(), "process", "processes"),
+        count(cluster.nodes.len(), "node answers", "nodes answer"),
+        count(crew.workers.into(), "worker", "workers"),
         provider.get_name(),
         home.0.display()
     );
@@ -584,9 +587,9 @@ fn down(home: &Home) -> Result<()> {
     names.sort_by_key(|(name, _)| !name.starts_with("worker"));
     let mut stopped = 0;
     for (name, _) in &names {
-        stopped += u32::from(locked.stop(name)?);
+        stopped += usize::from(locked.stop(name)?);
     }
-    println!("stopped {stopped} processes");
+    println!("stopped {}", count(stopped, "process", "processes"));
     Ok(())
 }
 
@@ -782,7 +785,10 @@ async fn show(home: &Home, which: &str, is_key: bool, json: bool) -> Result<()> 
     }
     println!("run {} ({}), {}, epoch {}", run.id, run.key, state(&run), run.epoch);
     println!("{}", agents::title(&run.agent, &run.input));
-    println!("{} of {} tokens", run.tokens_used, run.token_budget);
+    // Nobody counts those of Claude Code.
+    if run.token_budget != u64::MAX {
+        println!("{} of {} tokens", run.tokens_used, run.token_budget);
+    }
     for step in &run.journal {
         let (mark, text) = match &step.state {
             StepState::Done(Ok(text)) => ("ok", text.clone()),

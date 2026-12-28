@@ -132,7 +132,7 @@ fn a_taken_port_is_named_before_anything_starts_and_another_can_be_chosen() {
     drop(taken);
     for other in [["--nodes=3", "--workers=0"], ["--port=1024", "--workers=0"]] {
         let (fine, text) = place.kin(&[&["up"][..], &other].concat());
-        assert!(!fine && text.contains("has 1 nodes") && text.contains(&port.to_string()), "{text}");
+        assert!(!fine && text.contains("has 1 node,") && text.contains(&port.to_string()), "{text}");
     }
     assert!(place.kin(&["up", "--nodes=1", "--workers=0", "--port", &port.to_string()]).0);
 }
@@ -163,7 +163,7 @@ fn workers_come_back_as_they_were_and_change_when_told() {
     place.signal("worker1", Signal::SIGKILL);
     until("the worker to end", || place.pid("worker1").is_none());
     let (fine, text) = place.kin(&["up"]);
-    assert!(fine && text.contains("started 1 processes") && text.contains("2 workers with"), "{text}");
+    assert!(fine && text.contains("started 1 process,") && text.contains("2 workers with"), "{text}");
     let all = workers(&place);
     assert!(all.len() == 2 && all.iter().all(|w| w.contains("=ollama --model=mine")), "{all:?}");
 
@@ -174,7 +174,7 @@ fn workers_come_back_as_they_were_and_change_when_told() {
     let all = workers(&place);
     assert!(fine && all.len() == 2 && all.iter().all(|w| w.contains("=claude") && !w.contains("mine")), "{text}");
     let (fine, text) = place.kin(&["up", "--workers=1"]);
-    assert!(fine && text.contains("started 0 processes, stopped 1 workers"), "{text}");
+    assert!(fine && text.contains("started 0 processes, stopped 1 worker,"), "{text}");
     assert_eq!(place.alive(), 3);
 }
 
@@ -346,7 +346,7 @@ fn a_process_that_was_dying_is_replaced() {
         thread::sleep(Duration::from_millis(700));
         drop(file);
         let (fine, text) = up.join().unwrap();
-        assert!(fine && text.contains("started 1 processes"), "{text}");
+        assert!(fine && text.contains("started 1 process,"), "{text}");
     });
 }
 
@@ -606,7 +606,7 @@ fn a_cluster_does_not_move_into_the_ports_of_another() {
     assert!(!fine && text.contains("in use"), "{text}");
     assert_eq!(b.alive(), 0, "it left something in the way of the other");
     let (fine, text) = a.kin(&["up", "--workers=1"]);
-    assert!(fine && text.contains("started 1 processes"), "{text}");
+    assert!(fine && text.contains("started 1 process,"), "{text}");
 }
 
 #[test]
@@ -627,7 +627,7 @@ fn a_ledger_that_cannot_write_ends_and_the_next_start_replaces_it() {
     let said = fs::read_to_string(place.0.log("full")).unwrap();
     assert!(said.contains("could not write"), "{said}");
     let (fine, text) = place.kin(&["up", "--workers=1"]);
-    assert!(fine && text.contains("started 1 processes"), "{text}");
+    assert!(fine && text.contains("started 1 process,"), "{text}");
     until("all trips", || place.kin(&["runs"]).1.matches("done").count() == 12);
 }
 
@@ -792,6 +792,18 @@ fn a_peer_port_that_others_can_reach_has_to_be_asked_for() {
     until("the node to answer", || TcpStream::connect(&cluster.nodes[0].http).is_ok());
     node.kill().unwrap();
     node.wait().unwrap();
+}
+
+/// The system says only that there is no way, not which one.
+#[test]
+fn a_folder_that_cannot_be_made_is_named() {
+    let file = Place::new("no-folder").0 .0.join("file");
+    File::create(&file).unwrap();
+    let inside = file.join("inside").display().to_string();
+    for args in [&["up", "--home", &inside][..], &["run", "--data", &inside, "--key", "k", "--", "goal"]] {
+        let (fine, text) = told(Process::new(KIN).args(args).output().unwrap());
+        assert!(!fine && text.contains(&format!("{inside}: ")), "{args:?}: {text}");
+    }
 }
 
 /// Whoever ends the torture with `kill -9` does not want its processes to stay, frozen ones included.

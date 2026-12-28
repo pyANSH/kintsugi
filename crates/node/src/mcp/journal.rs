@@ -12,7 +12,7 @@ use super::effects;
 use super::store::Store;
 use crate::crc::crc32c;
 use crate::files::{self, SafeFile};
-use crate::local;
+use crate::{count, local};
 use kintsugi_core::engine::{
     Command, Epoch, Millis, Reply, Run, RunId, RunStatus, StepKind, StepRecord, StepState, WorkerId,
 };
@@ -413,8 +413,8 @@ impl Journal {
             RunStatus::Waiting => "waiting",
             _ => "interrupted",
         };
-        let (done, left) = (effects::steps_done(run), plan.left(run).len());
-        format!("\n`{}`: {state}, {done} steps done, {left} planned left. {}", run.key, clip(&plan.goal, 100))
+        let (done, left) = (count(effects::steps_done(run), "step", "steps"), plan.left(run).len());
+        format!("\n`{}`: {state}, {done} done, {left} planned left. {}", run.key, clip(&plan.goal, 100))
     }
 
     /// The folder of the job, if that is another one than ours. Not if it is gone: then the project has moved, or was on

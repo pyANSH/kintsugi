@@ -310,7 +310,7 @@ fn a_session_is_asked_before_it_starts_a_second_job_in_a_folder() {
         second.call("job_open", new("move-billing")).unwrap(),
         &[
             "Not started yet",
-            "`billing-move`: in use less than a minute ago, 1 steps done, 1 planned left. Move the bills",
+            "`billing-move`: in use less than a minute ago, 1 step done, 1 planned left. Move the bills",
             "job_open with that key",
         ],
     );
@@ -1599,7 +1599,7 @@ fn kin_run_gives_up_and_says_why() {
     let dir = Folder::new();
     let out = kin_run(&dir.0, "exit 1");
     assert_eq!(out.status.code(), Some(1));
-    has(String::from_utf8_lossy(&out.stderr), &["still open after 1 restarts"]);
+    has(String::from_utf8_lossy(&out.stderr), &["still open after 1 restart,"]);
 
     let limit = r#"
         echo '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":4102444800}}'
@@ -2232,9 +2232,16 @@ fn kin_run_counts_its_restarts_in_a_cluster_too() {
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
     let out = kin(&["run", "--key", "k", "--max-restarts", "1", "--claude", fake.to_str().unwrap(), "--", "the goal"]);
     let said = String::from_utf8_lossy(&out.stderr);
-    has(&said, &["Restart 1 of 1", "still open after 1 restarts"]);
+    has(&said, &["Restart 1 of 1", "still open after 1 restart,"]);
     assert!(!said.contains("a session is at work"), "{said}");
     assert_eq!(fs::read_to_string(calls).unwrap().lines().count(), 2, "{said}");
+
+    has(String::from_utf8_lossy(&kin(&["runs"]).stdout), &["Claude Code: the goal"]);
+    let shown = String::from_utf8(kin(&["show", "k"]).stdout).unwrap();
+    assert!(
+        shown.contains("(k)") && shown.contains("\nClaude Code: the goal\n") && !shown.contains("tokens"),
+        "{shown}"
+    );
 }
 
 struct Down<'a>(&'a Path);

@@ -16,7 +16,7 @@ use crate::local::{ctrl_z, make_dir, private_dir, random, Closer};
 use crate::mcp::effects::{steps_done, Call};
 use crate::mcp::journal::{clip, in_words, now, open_step, remaining, Journal, No, Plan, AGENT, MAX_GOAL};
 use crate::mcp::store::{Place, Store};
-use crate::Result;
+use crate::{count, files, Result};
 use kintsugi_core::engine::{Millis, Run, RunStatus, StepState};
 use nix::sys::signal::{raise, Signal};
 use serde_json::{json, Value};
@@ -176,8 +176,9 @@ async fn drive(args: Args, home: Option<&Home>, stage: &Stage) -> Result<ExitCod
             _ => {}
         }
         let done = job.as_ref().map_or(0, steps_done);
+        let steps = count(done, "step", "steps");
         if let Some(why) = seen.fatal() {
-            return Err(format!("{why}. The job stays open, {done} steps done").into());
+            return Err(format!("{why}. The job stays open, {steps} done").into());
         }
         if done > done_before {
             (restarts, refusals, done_before) = (0, 0, done);
@@ -186,7 +187,7 @@ async fn drive(args: Args, home: Option<&Home>, stage: &Stage) -> Result<ExitCod
             let again = next_try(resets_at, refusals, now(), args.minute);
             say(&format!("claude: {}", seen.text));
             say(&format!(
-                "usage limit reached, {done} steps done. Trying again in {}",
+                "usage limit reached, {steps} done. Trying again in {}",
                 in_words(again.saturating_sub(now()))
             ));
             refusals += 1;
@@ -199,9 +200,7 @@ async fn drive(args: Args, home: Option<&Home>, stage: &Stage) -> Result<ExitCod
                 format!("in {}", in_words(at.saturating_mul(1000).saturating_sub(now())))
             });
             say(&format!("claude: {}", seen.text));
-            say(&format!(
-                "usage limit reached. The job stays open, {done} steps done. Run the same command again {when}"
-            ));
+            say(&format!("usage limit reached. The job stays open, {steps} done. Run the same command again {when}"));
             return Ok(ExitCode::from(USAGE_LIMIT));
         }
         if let Some(run) = job.as_ref().filter(|run| run.status == RunStatus::Waiting) {
@@ -230,7 +229,11 @@ async fn drive(args: Args, home: Option<&Home>, stage: &Stage) -> Result<ExitCod
         }
         if seen.ended {
             if restarts == args.max_restarts {
-                return Err(format!("the job is still open after {restarts} restarts, {done} steps done").into());
+                return Err(format!(
+                    "the job is still open after {}, {steps} done",
+                    count(restarts as usize, "restart", "restarts")
+                )
+                .into());
             }
             sleep(Duration::from_secs(1 << restarts.min(6))).await;
             restarts += 1;
@@ -289,7 +292,7 @@ async fn detach(args: &Args, home: Option<&Home>) -> Result<ExitCode> {
     let files = Place::new(args.data.clone(), home)?.files();
     make_dir(&files)?;
     let log = files.join(format!("{}.log", stem(&args.key)));
-    let out = File::options().create(true).append(true).mode(0o600).open(&log)?;
+    let out = File::options().create(true).append(true).mode(0o600).open(&log).map_err(files::at(&log))?;
     out.set_permissions(fs::Permissions::from_mode(0o600))?;
     let from = out.metadata()?.len() as usize;
     let mut child = Command::new(program()?)
@@ -358,7 +361,8 @@ fn stem(key: &str) -> String {
 /// Two drivers of one job would take it from each other for ever.
 fn lock(dir: &Path, key: &str) -> Result<File> {
     make_dir(dir)?;
-    let file = File::create(dir.join(format!("{}.lock", stem(key))))?;
+    let path = dir.join(format!("{}.lock", stem(key)));
+    let file = File::create(&path).map_err(files::at(&path))?;
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => Err(format!("another `kin run` is at work on `{key}`").into()),

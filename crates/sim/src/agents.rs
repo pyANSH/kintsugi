@@ -307,6 +307,12 @@ fn undo(s: &mut Script, held: Vec<(&str, String)>, mut why: String) -> Flow<Stri
     fail(why)
 }
 
+/// What `kin mcp` and `kin run` keep in a cluster. The rest of it is only for them.
+#[derive(Deserialize)]
+struct Job {
+    goal: String,
+}
+
 /// One line for people. Never fails: input that makes no sense is shown as it is.
 pub fn title(agent: &str, input: &str) -> String {
     let title = match agent {
@@ -314,6 +320,7 @@ pub fn title(agent: &str, input: &str) -> String {
         "research" => decode(input).map(|r: Research| r.question),
         "reader" => decode(input).map(|r: Reading| r.topic),
         "trip" => decode(input).map(|t: Trip| format!("{} to {} for {}", t.from, t.to, t.traveller)),
+        "claude-code" => decode(input).map(|j: Job| format!("Claude Code: {}", j.goal)),
         _ => Err(String::new()),
     };
     shorten(title.unwrap_or_else(|_| format!("{agent} {input}").trim().to_string()))
@@ -721,6 +728,7 @@ mod tests {
         }
         assert_eq!(title("trip", &a_trip()), "Oslo to Porto for Mara Lindqvist");
         assert_eq!(title("refund", "nonsense"), "refund nonsense");
+        assert_eq!(title("claude-code", r#"{"goal":"Send it","steps":["a"],"nonce":7}"#), "Claude Code: Send it");
         assert_eq!(title("unknown", &"é".repeat(200)).chars().count(), 75);
         assert!(agent("unknown").is_none() && sample_input("unknown", &mut rng).is_none());
     }

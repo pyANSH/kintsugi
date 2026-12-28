@@ -96,7 +96,7 @@ pub fn default_dir() -> PathBuf {
 /// Makes a folder that only its owner can look into. One that is there already keeps its rights, as it may have been
 /// made for other things too.
 pub fn make_dir(dir: &Path) -> io::Result<()> {
-    files::make_dir(dir, 0o700)
+    files::make_dir(dir, 0o700).map_err(files::at(dir))
 }
 
 /// The same for a folder that is all ours, which is closed to others whoever made it.
