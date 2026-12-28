@@ -20,14 +20,10 @@ postcard = { version = "1", default-features = false, features = ["use-std"] }
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 
-[profile.release]
-debug = 1
-
 [profile.wasm]
 inherits = "release"
 opt-level = "s"
 lto = true
 codegen-units = 1
 panic = "abort"
-debug = 0
 strip = true
