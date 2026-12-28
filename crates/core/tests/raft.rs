@@ -1419,6 +1419,24 @@ fn only_applied_state_can_be_compacted() {
     assert_eq!((raft.term_at(1), raft.term_at(2), raft.term_at(5)), (None, Some(1), None));
 }
 
+/// A leader still has the entries behind its snapshot while a follower needs them, so it could take an older one.
+#[test]
+fn a_leader_does_not_go_back_to_an_older_snapshot() {
+    let mut c = Cluster::new(3);
+    assert!(c.elect(0));
+    c.crash(2, 0);
+    for _ in 0..5 {
+        c.propose(0).unwrap();
+    }
+    c.run(2);
+    c.compact(0);
+    let leader = c.raft_mut(0);
+    let first = leader.first_index();
+    assert_eq!(leader.term_at(3), Some(1), "kept for the follower that is away");
+    leader.compact(Snapshot { last_index: 3, last_term: 1, engine: Engine::default() });
+    assert_eq!(leader.first_index(), first);
+}
+
 // ---------------------------------------------------------------- reads
 
 /// Node 0 leads, is cut off, and is asked for a read after the others have moved on.
