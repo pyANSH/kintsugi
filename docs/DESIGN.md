@@ -137,7 +137,8 @@ them, and compares the run with it (`crates/sim/src/check/runs.rs`):
 
 Who may act, and when:
 
-- `go_ahead` a command from a worker counts only while that worker holds the run. `epoch_monotonic`.
+- `go_ahead` a command from a worker counts only while that worker holds the run, and only then does the answer to a
+  repeated request let it go on. `epoch_monotonic`.
 - `lease_exclusive` a run stays with its worker for as long as the worker was promised, and changes hands only then.
 - `timers_fire` and `sleep_lasts` a sleep, a timeout and the pause before the next attempt end when they are due,
   neither later nor earlier.

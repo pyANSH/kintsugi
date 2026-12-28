@@ -395,6 +395,10 @@ kept in `crates/sim/scenarios`.
   worker could have got an agent that it cannot run. There are rules for all of them now.
   [`an_answer_belongs_to_the_request`, `an_old_epoch_changes_nothing`, `a_wait_lasts_as_long_as_was_asked_for`,
   `a_worker_gets_only_what_it_can_run`]
+- **Nobody looked at the answers to repeated requests.** A worker repeats a request until it hears something. If its run
+  went to somebody else in the meantime, the old answer, "go ahead", must not reach it any more. The core takes care of
+  that, but the rule about who may go on skipped all repeated requests. So this guard could be taken away, and no hunt
+  noticed. The rule now covers them, and a hunt finds the missing guard. [`a_repeated_permission_ends_with_the_lease`]
 - **Work had to go on only after everything was repaired.** A cluster that needs all of its nodes for a majority looked
   healthy. Now the work also has to go on while a minority is down or cut off, and about every fourth universe ends like
   that. [`a_minority_that_stays_down_is_no_excuse`, `work_goes_on_while_a_minority_is_down_and_links_are_cut`]

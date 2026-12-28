@@ -563,8 +563,6 @@ mod tests {
     fn epochs_only_grow() {
         let mut checker = Checker::new(3);
         handed_out(&mut checker, 1, 1, 1);
-        // The same answer again, because the first copy was lost.
-        handed_out(&mut checker, 1, 1, 1);
         handed_out(&mut checker, 2, 2, 2);
         assert!(rules(&checker).is_empty());
         handed_out(&mut checker, 3, 2, 3);

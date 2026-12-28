@@ -64,6 +64,9 @@ impl Checker {
         }
         let (clock, due) = (engine.clock(), engine.next_deadline());
         self.answers(now, env, reply);
+        if repeated {
+            self.still_allowed(now, cmd, reply, clock);
+        }
         self.require(due.is_none_or(|at| at >= clock), now, "timers_fire", || {
             format!("it is {clock}, and what was due at {} has not happened", due.unwrap_or(0))
         });
@@ -95,6 +98,21 @@ impl Checker {
                 self.look(now, run, engine, &Command::Tick, &Reply::Ok);
             }
         }
+    }
+
+    /// The answer to a repeated request does not let a worker go on that has lost the run since.
+    fn still_allowed(&mut self, now: Micros, cmd: &Command, reply: &Reply, clock: Millis) {
+        let permission = match (cmd, reply) {
+            (_, Reply::Assigned(Some(a))) => Some((a.run, a.epoch)),
+            (Command::StepBegin { .. }, Reply::Proceed { .. } | Reply::InDoubt { .. })
+            | (Command::Heartbeat { .. }, Reply::Ok) => lease(cmd),
+            _ => None,
+        };
+        let Some((id, epoch)) = permission else { return };
+        let has_it = |book: &Book| book.epoch == epoch && clock < book.until && book.end.is_none();
+        self.require(self.runs.get(&id).is_some_and(has_it), now, "go_ahead", || {
+            format!("run {id}: a repeated request told a worker to go on that no longer has the run")
+        });
     }
 
     fn told_truly(&mut self, now: Micros, wrong: Option<String>) {
@@ -662,6 +680,22 @@ mod tests {
             let reply = game.engine.apply(&Envelope { client: 2, seq: 1, ..env.clone() });
             game.checker.applied(0, &env, &reply, &game.engine);
             assert_eq!(game.first_broken(), Some("request_once"));
+        }
+    }
+
+    #[test]
+    fn a_repeated_permission_ends_with_the_lease() {
+        let beat = Command::Heartbeat { run: 1, epoch: 1, lease_ms: 100 };
+        for cmd in [poll(1), begin(1, 0), beat] {
+            let mut game = Game::new();
+            game.tell(submit("a", "another job"));
+            let reply = game.tell(cmd.clone());
+            for (ms, broken) in [(10, None), (200, Some("go_ahead"))] {
+                let env = Envelope { client: 1, seq: game.seq, now: game.time + ms, cmd: cmd.clone() };
+                game.engine.apply(&Envelope { client: 0, seq: 0, cmd: Command::Tick, ..env });
+                game.checker.applied(0, &env, &reply, &game.engine);
+                assert_eq!(game.first_broken(), broken, "{cmd:?}");
+            }
         }
     }
 
