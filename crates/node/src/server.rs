@@ -108,6 +108,10 @@ pub struct Status {
     pub node: NodeView,
     pub leader: Option<NodeId>,
     pub stats: Stats,
+    /// What this node would write into the log as the time now. Leases and deadlines go by that of the leader, which
+    /// may be ahead of the clock on the wall.
+    #[serde(default)]
+    pub clock: Millis,
     /// Leader only: workers that asked for work, and how many milliseconds ago they last did. 0: waits for some.
     pub workers: Vec<(WorkerId, Millis)>,
     /// Tokens of journalled steps in runs that were taken over from a lost worker, since this node started.
@@ -408,7 +412,8 @@ impl Core {
         Ok(())
     }
 
-    fn status(&self) -> Status {
+    fn status(&mut self) -> Status {
+        let clock = self.now();
         let raft = &self.raft;
         let role = match raft.role() {
             Role::Follower => "follower",
@@ -441,6 +446,7 @@ impl Core {
             node,
             leader: raft.leader(),
             stats: stats(&self.engine),
+            clock,
             workers,
             tokens_saved: self.tokens_saved,
             refuses: self.peers.refused(),

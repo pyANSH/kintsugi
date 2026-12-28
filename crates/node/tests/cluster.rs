@@ -91,6 +91,36 @@ impl Nodes {
         Nodes { home, cluster, token, running: BTreeMap::new() }
     }
 
+    /// One node with a run. An earlier leader was an hour ahead of its clock.
+    async fn with_a_late_clock(name: &str) -> Nodes {
+        let mut nodes = Nodes::start(name, 1);
+        nodes.client().submit("job", "refund", "{}", 5).await.unwrap();
+        nodes.kill(1);
+        let (mut storage, durable) = Storage::open(nodes.home.node(1), Options::new(nodes.cluster.id, 1)).unwrap();
+        let hour = SystemTime::UNIX_EPOCH.elapsed().unwrap() + Duration::from_secs(3600);
+        let tick = Envelope { client: 0, seq: 0, now: hour.as_millis() as u64, cmd: Command::Tick };
+        let Entry { term, index, .. } = *durable.entries.last().unwrap();
+        let entry = Entry { term, index: index + 1, payload: Payload::Cmd(tick) };
+        storage.save(&Ready { entries: vec![entry], ..Ready::default() }).unwrap();
+        drop(storage);
+        nodes.run(1, &[]);
+        nodes
+    }
+
+    /// The first look of the live stream of this node.
+    async fn view(&self, id: NodeId) -> Value {
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mut stream = http.get(self.url(id, "/v1/live")).bearer_auth(&self.token).send().await.unwrap();
+        assert_eq!(stream.headers()["content-type"], "text/event-stream");
+        let mut text = String::new();
+        loop {
+            text += std::str::from_utf8(&stream.chunk().await.unwrap().unwrap()).unwrap();
+            if let Some((event, _)) = text.split_once("\n\n") {
+                return serde_json::from_str(event.trim_start_matches("data:")).unwrap();
+            }
+        }
+    }
+
     fn run(&mut self, id: NodeId, extra: &[&str]) {
         let mut command = Process::new(KIN);
         command.arg("--home").arg(&self.home.0).args(["node", &id.to_string()]).args(extra);
@@ -642,23 +672,27 @@ async fn a_repeated_poll_gets_the_run_that_the_first_one_got() {
 /// no lease would end for as long as it is behind.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_leader_whose_clock_is_late_does_not_stop_the_leases() {
-    let mut nodes = Nodes::start("late", 1);
+    let nodes = Nodes::with_a_late_clock("late").await;
     let mut client = nodes.client();
-    client.submit("job", "refund", "{}", 5).await.unwrap();
-    nodes.kill(1);
-    let (mut storage, durable) = Storage::open(nodes.home.node(1), Options::new(nodes.cluster.id, 1)).unwrap();
-    let hour = SystemTime::UNIX_EPOCH.elapsed().unwrap() + Duration::from_secs(3600);
-    let tick = Envelope { client: 0, seq: 0, now: hour.as_millis() as u64, cmd: Command::Tick };
-    let Entry { term, index, .. } = *durable.entries.last().unwrap();
-    let entry = Entry { term, index: index + 1, payload: Payload::Cmd(tick) };
-    storage.save(&Ready { entries: vec![entry], ..Ready::default() }).unwrap();
-    drop(storage);
-    nodes.run(1, &[]);
-
     let first = client.poll(1, &[], 500, Duration::ZERO).await.unwrap();
     assert!(matches!(first, Reply::Assigned(Some(a)) if a.epoch == 1));
     let next = client.poll(2, &[], 500, Duration::from_secs(5)).await.unwrap();
     assert!(matches!(next, Reply::Assigned(Some(a)) if a.epoch == 2), "the lease never ended");
+}
+
+/// Then its page would tell a person to decide within an hour, and take the question away long before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deadline_is_shown_by_the_clock_that_ends_it() {
+    let nodes = Nodes::with_a_late_clock("deadline").await;
+    let mut client = nodes.client();
+    client.poll(1, &[], 500, Duration::ZERO).await.unwrap();
+    let ask = Command::AwaitSignal { run: 1, epoch: 1, seq: 0, name: "approve".into(), timeout_ms: Some(300_000) };
+    assert_eq!(client.call(ask).await.unwrap(), Reply::Parked);
+    sleep(Duration::from_secs(2)).await; // nothing is written meanwhile, and the time goes on
+    let view = nodes.view(1).await;
+    let note = view["runs"][0]["note"].as_str().unwrap();
+    let left: u64 = note.strip_prefix("Decide within ").unwrap().strip_suffix(" s.").unwrap().parse().unwrap();
+    assert!((240..=298).contains(&left), "{note}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -688,16 +722,7 @@ async fn the_live_stream_shows_the_real_nodes() {
     let nodes = Nodes::start("live", 3);
     let leader = nodes.leader().await;
     nodes.client().submit("seen", "trip", "not json", 5).await.unwrap();
-    let http = reqwest::Client::builder().no_proxy().build().unwrap();
-    let mut stream = http.get(nodes.url(leader, "/v1/live")).bearer_auth(&nodes.token).send().await.unwrap();
-    assert_eq!(stream.headers()["content-type"], "text/event-stream");
-    let mut text = String::new();
-    let view: Value = loop {
-        text += std::str::from_utf8(&stream.chunk().await.unwrap().unwrap()).unwrap();
-        if let Some((event, _)) = text.split_once("\n\n") {
-            break serde_json::from_str(event.trim_start_matches("data:")).unwrap();
-        }
-    };
+    let view = nodes.view(leader).await;
     assert_eq!(view["nodes"].as_array().unwrap().len(), 3);
     assert_eq!(view["nodes"][usize::from(leader) - 1]["role"], "leader");
     assert_eq!(view["runs"][0]["title"], "trip not json");

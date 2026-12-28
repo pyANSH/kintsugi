@@ -21,7 +21,7 @@ use axum::routing::get;
 use axum::Router;
 use futures_util::future::join_all;
 use futures_util::stream::{self, Stream};
-use kintsugi_core::engine::{Millis, Run, RunId, Stats, WorkerId};
+use kintsugi_core::engine::{Run, RunId, Stats, WorkerId};
 use kintsugi_core::raft::{Index, NodeId};
 use kintsugi_sim::view::{
     EventView, Headline, NodeView, RunView, ServiceView, Totals, View, ViolationView, WorkerView,
@@ -30,7 +30,7 @@ use kintsugi_sim::{bowls, capital, waits_for};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use tokio::sync::{watch, Notify};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
@@ -99,8 +99,6 @@ struct Watcher {
 /// What came of one look around.
 struct Look {
     now: u64,
-    /// The wall clock, which the deadlines in the journals are set by.
-    clock: Millis,
     /// `None`: no answer.
     nodes: Vec<(NodeId, Option<Status>, Life)>,
     /// Those that `kin up` started here.
@@ -168,8 +166,7 @@ impl Watcher {
                 Vec::new()
             };
             let now = self.born.elapsed().as_micros() as u64;
-            let clock = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as Millis;
-            views.send_replace(Arc::new(self.seen.add(Look { now, clock, nodes, workers, runs, audit, digests })));
+            views.send_replace(Arc::new(self.seen.add(Look { now, nodes, workers, runs, audit, digests })));
         }
     }
 
@@ -242,17 +239,18 @@ impl Seen {
         view.nodes = look.nodes.iter().map(|(id, status, life)| node(*id, status.as_ref(), *life, &old)).collect();
         self.fill(&mut view.nodes);
         view.cuts = cuts(&look.nodes, &view.nodes, &old);
-        if let Some(runs) = &look.runs {
-            let shown = |r: &Run| RunView { note: waits_for(r, look.clock), ..RunView::from(r) };
-            view.runs = runs.iter().map(shown).collect();
-        }
         // The node that is furthest ahead knows the newest totals.
         let statuses = || look.nodes.iter().filter_map(|(_, s, _)| s.as_ref());
         let newest = statuses().max_by_key(|s| s.node.applied);
+        let leading = statuses().filter(|s| s.node.role == "leader").max_by_key(|s| s.node.term);
+        // Its clock ends what the runs wait for.
+        if let (Some(runs), Some(Status { clock, .. })) = (&look.runs, leading.or(newest)) {
+            let shown = |r: &Run| RunView { note: waits_for(r, *clock), ..RunView::from(r) };
+            view.runs = runs.iter().map(shown).collect();
+        }
         if let Some(status) = newest {
             view.totals = totals(status, &view, &old.totals);
         }
-        let leading = statuses().filter(|s| s.node.role == "leader").max_by_key(|s| s.node.term);
         view.workers = self.workers(leading, &look.workers, &view.runs);
         if let Some(audit) = look.audit {
             view.services = services(audit, &view.services);
@@ -693,7 +691,7 @@ mod tests {
         };
         let digests = nodes.iter().filter(|n| n.2 > 0).map(|n| (n.3, n.4.to_owned())).collect();
         let nodes = nodes.iter().map(status).collect();
-        Look { now, clock: 0, nodes, workers: BTreeMap::new(), runs: Some(Vec::new()), audit: None, digests }
+        Look { now, nodes, workers: BTreeMap::new(), runs: Some(Vec::new()), audit: None, digests }
     }
 
     /// Nodes 1 to 3, the first of them leading, and one of them as the system sees it while it does not answer.
@@ -872,11 +870,13 @@ mod tests {
         let text = "Run 5: Worker 1 went silent. Another one went on at step 3.";
         assert_eq!(told(&view), [("takeover", text), ("done", "Run 5 is done: fine")]);
 
-        // What a person has to decide has a deadline, by the clock on the wall.
+        // What a person has to decide has a deadline, by the clock of the leader.
         let mut asks = run(3, RunStatus::Waiting);
         let approve = StepState::AwaitingSignal { name: "approve".into(), until: Some(150_500) };
         asks.journal.push(StepRecord { name: "signal:approve".into(), state: approve, ..asks.journal[1].clone() });
-        let view = Seen::default().add(Look { clock: 30_000, ..at(1, 0, asks) });
+        let mut look = at(1, 0, asks);
+        look.nodes.iter_mut().for_each(|n| n.1.as_mut().unwrap().clock = if n.0 == 1 { 30_000 } else { 90_000 });
+        let view = Seen::default().add(look);
         assert_eq!((view.runs[0].needs_approval, view.runs[0].note.as_deref()), (true, Some("Decide within 121 s.")));
 
         // The others were busy at first, and the count of takeovers was read a moment too early.
