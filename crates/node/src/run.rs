@@ -391,11 +391,13 @@ fn prompt(key: &str, goal: &str, rules: &[String], recap: Option<&str>) -> Strin
         )
     };
     let mut text = format!(
-        "{goal}\n\n---\nThis is the unattended job `{key}`: nobody reads along or answers questions. Your commands, file \
-         changes and MCP calls are journalled by themselves. If the goal wants a person's approval, or the job has to wait, \
-         call job_wait. But if Claude Code refuses a call because it requires approval, neither job_wait nor anybody can \
-         give you that permission while you run.{allowed} If you cannot do without a call that is refused, end with JOB \
-         BLOCKED: and that call. {} If it cannot be reached, end with JOB FAILED: and the reason.",
+        "{goal}\n\n---\nThis is the unattended job `{key}`. You do all of it that is not finished yet, also what the goal \
+         leaves to a chat, to the background or to somebody who goes on alone: that is you. Nobody reads along or answers \
+         questions. Your commands, file changes and MCP calls are journalled by themselves. If the goal wants a person's \
+         approval, or the job has to wait, call job_wait. But if Claude Code refuses a call because it requires approval, \
+         neither job_wait nor anybody can give you that permission while you run.{allowed} If you cannot do without a \
+         call that is refused, end with JOB BLOCKED: and that call. {} If it cannot be reached, end with JOB FAILED: and \
+         the reason.",
         hook::CLOSING
     );
     if let Some(recap) = recap {
@@ -810,6 +812,14 @@ mod tests {
             text.starts_with("Send it.\n") && text.contains("Allowed are calls that fit `Bash(./send *)` or `Edit` or")
         );
         assert!(!prompt("k", "Send it.", &[], None).contains("Allowed"));
+    }
+
+    #[test]
+    fn a_session_that_goes_on_alone_is_told_so() {
+        let text = prompt("k", "Send two here, then let the job go on alone.", &[], None);
+        assert!(
+            text.contains("You do all of it that is not finished yet") && text.contains("goes on alone: that is you.")
+        );
     }
 
     #[test]

@@ -331,6 +331,11 @@ minutes on 10 threads went through 1,124,561 universes, 8,687 hours of simulated
 - **A session gave up although the command was allowed.** It might only call `./append`. It tried that with an `echo`
   behind it and by its full path, both were refused, and it ended as blocked without a try of the plain command.
   `kin run` now tells each session the rules from `--allowedTools`. [`a_session_is_told_what_it_may_call`]
+- **A job that was to go on alone took itself for the chat.** The goal said that the chat does lines 1 and 2, and that
+  the rest goes on alone. The unattended session read this too. In one of 10 jobs it did the other four lines and then
+  closed the job as failed, because they had not been its part. In another it stopped twice before all was done, so the
+  job took three sessions. No line was written twice. Now the prompt says that this session is the one that goes on
+  alone, and in the next 21 jobs one session did all that was left. [`a_session_that_goes_on_alone_is_told_so`]
 - **Messages stayed invisible after going back in time.** The page remembered the highest message it had shown and drew
   only newer ones, but after a jump back the numbers are lower. A jump now clears that memory. There is no test for this
   one.
