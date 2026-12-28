@@ -9,7 +9,7 @@
 It copies the files that git knows into a folder of its own and plants all faults there at once, each behind a switch
 in the environment. So one build is enough. Then it switches on one fault after the other, for a hunt and for the tests
 of the core and the simulator. With no fault switched on, everything has to pass. It ends with 1 if a result is not the
-expected one. The list leaves out what only saves messages or time.
+expected one. The list is long, but not complete. Most of what only saves messages or time is not in it.
 
 The expected results are for one minute on four threads of a fast desktop, which is some 20,000 universes. On a slow
 machine give it more with --seconds.
@@ -53,8 +53,11 @@ FAULTS = [
     ("own-vote", "A candidate does not save that it voted for itself", HUNT, ELECTION,
      "self.voted_for = Some(self.cfg.id);", "self.voted_for = (!FAULT).then_some(self.cfg.id);"),
     ("vote-kept", "A node that voted once never votes again in a later term", HUNT, ELECTION,
-     "self.term = term;\n            self.voted_for = None;",
-     "self.term = term;\n            if !FAULT {\n                self.voted_for = None;\n            }"),
+     "            self.voted_for = None;",
+     "            if !FAULT {\n                self.voted_for = None;\n            }"),
+    ("vote-forgotten", "A node forgets its vote when it hears of the leader of the same term", HUNT, ELECTION,
+     "        if term > self.term {\n            self.term = term;",
+     "        if term > self.term || FAULT {\n            self.term = term.max(self.term);"),
     ("vote-in-old-term", "A node grants a vote to a candidate of an older term", NOBODY, ELECTION,
      "let granted = term == self.term &&", "let granted = (term == self.term || FAULT) &&",
      "The answer carries the newer term, and the vote is kept for that term like any other. If the candidate stands in "
@@ -72,7 +75,15 @@ FAULTS = [
      "(FAULT || self.is_current(last_index, last_term));\n        // A refusal"),
     ("pre-vote-in-old-term", "A pre-vote goes to a candidate whose term is over", NOBODY, ELECTION,
      "let granted = term > self.term", "let granted = (term > self.term || FAULT)",
-     "A pre-vote promises nothing. The candidate asks for real votes next, is refused, and hears of the newer term"),
+     "A pre-vote promises nothing. The candidate asks for real votes next, which depend on the term. If that is over, "
+     "it is refused and hears of the newer one"),
+    ("late-pre-vote", "A late pre-vote for an older term counts for the present one", TEST, ELECTION,
+     "&& term == self.term + 1 {", "&& (term == self.term + 1 || FAULT) {"),
+    ("vote-as-pre-vote", "A late vote counts as a pre-vote for the next term", TEST, ELECTION,
+     "self.role == Role::Candidate {", "(self.role == Role::Candidate || FAULT) {"),
+    ("late-refusal", "A late refusal of a pre-vote takes a leader out of office", TEST, ELECTION,
+     "                self.count_vote(from);\n            }\n        } else if term > self.term {",
+     "                self.count_vote(from);\n            }\n        } else if term > self.term || FAULT {"),
     ("refusal-hides-term", "A refused pre-vote does not say that there is a newer term", HUNT, ELECTION,
      "let term = if granted { term } else { self.term };",
      "let term = if granted || FAULT { term } else { self.term };"),
@@ -88,6 +99,10 @@ FAULTS = [
      "cfg.heartbeat_ticks.clamp(1, if FAULT { u32::MAX } else { cfg.election_ticks / 2 })"),
     ("deaf-leader", "A leader that hears no majority stays in office", TEST, REPLICATION,
      "if heard + 1 < self.quorum() {", "if heard + 1 < self.quorum() && !FAULT {"),
+    ("old-leader-sends", "A leader that lost its office goes on sending entries, now in the name of the new term", TEST,
+     ELECTION, "self.peers.clear();", "if !FAULT {\n                self.peers.clear();\n            }"),
+    ("dead-leader-heard", "A node believes for ever that the leader it heard last is still there", TEST, ELECTION,
+     "self.elapsed < self.cfg.election_ticks)", "(self.elapsed < self.cfg.election_ticks || FAULT))"),
     ("newer-term-ignored", "A leader ignores answers that tell it of a newer term", HUNT, REPLICATION,
      "        if term > self.term {\n", "        if term > self.term && !FAULT {\n"),
     ("torn-term", "After a torn write a node goes back to a term older than its log", TEST, RAFT,
@@ -107,6 +122,8 @@ FAULTS = [
      "if match_index <= self.log.last_index() {", "if match_index <= self.log.last_index() || FAULT {"),
     ("late-answer-lowers", "A late answer takes back what a newer one has confirmed", TEST, REPLICATION,
      "if match_index > peer.match_index {", "if match_index > peer.match_index || FAULT {"),
+    ("unsent-answers-count", "An answer to a message that was never sent confirms a read", TEST, REPLICATION,
+     "round > self.round {", "(round > self.round && !FAULT) {"),
     ("overtaken-refusal", "A refusal that newer entries have overtaken counts as a lost disk", TEST, REPLICATION,
      "if round <= self.matched_round {", "if round <= self.matched_round && !FAULT {"),
     ("lost-disk-counts", "A follower that lost its disk still counts for what it had", TEST, REPLICATION,
@@ -130,8 +147,13 @@ FAULTS = [
      "if index <= self.commit.min(self.log.last_index()) {",
      "if index <= self.commit.min(self.log.last_index()) && !FAULT {"),
     ("commit-beyond-match", "A follower counts entries as decided that it did not compare", HUNT, REPLICATION,
-     "self.commit.max(commit.min(match_index))",
-     "self.commit.max(commit.min(if FAULT { self.log.last_index() } else { match_index }))"),
+     "commit.min(match_index)", "commit.min(if FAULT { self.log.last_index() } else { match_index })"),
+    ("decided-taken-back", "After a late message a follower takes fewer entries for decided than before", TEST,
+     REPLICATION, "self.commit = self.commit.max(", "self.commit = if FAULT { 0 } else { self.commit }.max("),
+    ("lost-disk-takes-back", "A leader takes fewer entries for decided when a follower has lost its disk", TEST,
+     REPLICATION, "if index > self.commit && decided {", "if (index > self.commit || FAULT) && decided {"),
+    ("empty-batch", "A leader that is set to send no entry at a time never sends any", TEST, RAFT,
+     "cfg.max_batch.clamp(1, ", "cfg.max_batch.clamp(usize::from(!FAULT), "),
     ("tail-not-saved", "Entries that replace others are not written to the disk", HUNT, RAFT,
      "self.stable = self.stable.min(last);",
      "if !FAULT {\n            self.stable = self.stable.min(last);\n        }"),
@@ -143,6 +165,8 @@ FAULTS = [
      "e.index == i && e.term <= *term)", "(e.index == i || FAULT) && e.term <= *term)"),
     ("holes-on-disk", "Entries after a hole on the disk are used", TEST, LOG,
      "entries.truncate(contiguous);", "entries.truncate(if FAULT { entries.len() } else { contiguous });"),
+    ("old-entries-on-disk", "Entries on the disk that the snapshot covers hide those after it", TEST, LOG,
+     "entries.retain(|e| e.index > start.0);", "entries.retain(|e| e.index > start.0 || FAULT);"),
     # Snapshots.
     ("old-snapshot", "A snapshot that is older than the log's decided part is installed", HUNT, REPLICATION,
      "if index <= self.commit {\n", "if index <= self.commit && !FAULT {\n"),
@@ -153,6 +177,19 @@ FAULTS = [
      "index <= applied &&", "(index <= applied || FAULT) &&"),
     ("dead-node-keeps-log", "A dead follower keeps the leader from ever shortening its log", TEST, REPLICATION,
      "needed.filter(|i| i + tail >= base)", "needed.filter(|i| FAULT || i + tail >= base)"),
+    ("snapshot-goes-back", "An older snapshot takes the place of a newer one", TEST, RAFT,
+     "if index > self.log.base() &&", "if (index > self.log.base() || FAULT) &&"),
+    ("snapshot-of-other-term", "The log is dropped for a snapshot that does not belong to it", TEST, RAFT,
+     "self.log.term_at(index) == Some(snap.last_term) {",
+     "(self.log.term_at(index) == Some(snap.last_term) || FAULT) {"),
+    ("late-snapshot-refused", "A snapshot that arrives after its leader lost its office is refused", TEST, REPLICATION,
+     "        self.follow(from, term);\n        let index",
+     "        if !self.follow(from, term) && FAULT {\n            return self.commit;\n        }\n        let index"),
+    ("write-forgets-snapshot", "The end of a write hides that a snapshot arrived during it", NOBODY, RAFT,
+     "self.stable = self.stable.max(done.stable);",
+     "self.stable = if FAULT { done.stable } else { self.stable.max(done.stable) };",
+     "The snapshot goes to the disk with the next write in any case. Until then only a leader would look at how much "
+     "of its log is on the disk, and a node cannot become one without a write in between"),
     ("snapshot-without-signals", "A snapshot leaves out signals that nobody has waited for yet", HUNT, ENGINE,
      "            copy.sessions = Sessions::default();\n        }\n",
      "            copy.sessions = Sessions::default();\n        }\n        if FAULT {\n"
@@ -196,10 +233,23 @@ FAULTS = [
     ("old-permission", "A repeated request gets its permission again although the lease is over", HUNT, ENGINE,
      "permit.map(|(run, epoch)| self.leased(run, epoch))",
      "permit.filter(|_| !FAULT).map(|(run, epoch)| self.leased(run, epoch))"),
+    ("old-doubt", "A repeated request may settle a step in doubt although the lease is over", HUNT, ENGINE,
+     "Reply::Proceed { .. } | Reply::InDoubt { .. })\n        |",
+     "Reply::Proceed { .. })\n        | (Command::StepBegin { run, epoch, .. }, Reply::InDoubt { .. }) if !FAULT => "
+     "Some((*run, *epoch)),\n        (Command::StepBegin { run, epoch, .. }, Reply::Proceed { .. })\n        |"),
+    ("old-permission-from-memory", "A repeated request counts as answered although the lease is over", TEST, ENGINE,
+     "permit.is_none_or(|(run, epoch)| self", "permit.is_none_or(|(run, epoch)| FAULT || self"),
     ("idle-client-forgotten", "A jump in time makes the engine forget all clients", HUNT, SESSIONS,
      "self.by_age.len() <= RETAINED_SESSIONS {", "(self.by_age.len() <= RETAINED_SESSIONS && !FAULT) {"),
     ("busy-client-forgotten", "Many clients push out one that was there a moment ago", TEST, SESSIONS,
      "if now - last_seen <= SESSION_IDLE_MS ||", "if (now - last_seen <= SESSION_IDLE_MS && !FAULT) ||"),
+    ("repeat-not-seen", "A client that only repeats its request is forgotten like one that is gone", TEST, SESSIONS,
+     "        self.by_age.insert((now, client));\n        session.last_seen = now;\n        Some(",
+     "        let now = if FAULT { session.last_seen } else { now };\n        self.by_age.insert((now, client));\n"
+     "        session.last_seen = now;\n        Some("),
+    ("first-request-ages", "A client is forgotten an hour after its first request, however busy it is", TEST, SESSIONS,
+     "            self.by_age.remove(&(old.last_seen, client));",
+     "            if !FAULT {\n                self.by_age.remove(&(old.last_seen, client));\n            }"),
     ("ticks-remembered", "The clock ticks of the leader count as requests of one client", TEST, ENGINE,
      "let has_session = env.client != 0;", "let has_session = env.client != 0 || FAULT;"),
     ("same-input", "A second job with the same input is taken for the first one", HUNT, RUNS,
@@ -224,6 +274,13 @@ FAULTS = [
     ("claim-wakes", "A claim takes a run out of its sleep", HUNT, RUNS,
      "            RunStatus::Waiting | RunStatus::Paused => return",
      "            RunStatus::Waiting if FAULT => {}\n            RunStatus::Waiting | RunStatus::Paused => return"),
+    ("claim-revives", "A claim starts a run again that is over", HUNT, RUNS,
+     "RunStatus::Leased { .. } | RunStatus::Done(_) |",
+     "RunStatus::Done(_) if FAULT => {}\n            RunStatus::Leased { .. } | RunStatus::Done(_) |"),
+    ("refused-claim", "A worker whose claim is refused loses the run that it has", TEST, RUNS,
+     "        let run = self.table.get(id).ok_or(Reply::NotFound)?;\n        let fenced",
+     "        if FAULT {\n            self.take_back_from(worker);\n        }\n"
+     "        let run = self.table.get(id).ok_or(Reply::NotFound)?;\n        let fenced"),
     ("claim-at-any-epoch", "A claim for a certain epoch gets the run at a later one too", TEST, RUNS,
      "if epoch.is_some_and(|epoch| epoch != run.epoch) {",
      "if epoch.is_some_and(|epoch| epoch != run.epoch) && !FAULT {"),
@@ -257,6 +314,8 @@ FAULTS = [
      "if step.name != name ||", "if (step.name != name && !FAULT) ||"),
     ("other-input", "An agent that repeats a step with another input may go on", TEST, STEPS,
      "|| step.input != input =>", "|| (step.input != input && !FAULT) =>"),
+    ("other-kind", "An agent may change its mind about whether a step can be repeated", TEST, STEPS,
+     "step.kind != kind", "(step.kind != kind && !FAULT)"),
     ("step-too-early", "The next step may begin before the last one has ended", TEST, STEPS,
      "Some(open) if !matches!", "Some(open) if !FAULT && !matches!"),
     ("step-left-out", "An agent may leave out a step", TEST, STEPS,
@@ -267,6 +326,8 @@ FAULTS = [
     ("doubt-forgotten", "A step in doubt simply begins again", HUNT, STEPS,
      "Some(StepState::InDoubt { .. }) => return Err(Reply::InDoubt { key }),",
      "Some(StepState::InDoubt { .. }) if !FAULT => return Err(Reply::InDoubt { key }),"),
+    ("all-in-doubt", "A step that can be repeated is in doubt too when its worker disappears", HUNT, RUNS,
+     "s.kind == Some(StepKind::AtMostOnce) &&", "(s.kind == Some(StepKind::AtMostOnce) || FAULT) &&"),
     ("second-begin", "A worker that begins a step again after its call got no answer may repeat it", HUNT, STEPS,
      "if kind == StepKind::AtMostOnce && !blind =>", "if kind == StepKind::AtMostOnce && !blind && !FAULT =>"),
     ("result-overwritten", "A second report about a step replaces the first", TEST, STEPS,
@@ -343,6 +404,14 @@ FAULTS = [
      ".and_then(|m| m.first())", ".and_then(|m| m.first()).filter(|_| !FAULT)"),
     ("answer-kept", "An answer about a step in doubt stays after the step is settled", HUNT, STEPS,
      "run.mailbox.remove(&answer);", "if !FAULT {\n            run.mailbox.remove(&answer);\n        }"),
+    ("wait-for-old-attempt", "A worker that waits for an answer about an old attempt gets that about the present one",
+     TEST, STEPS,
+     "attempt.is_none_or(|a| a == step.attempts)", "attempt.is_none_or(|a| FAULT || a == step.attempts)"),
+    ("wait-for-other-step", "A worker that waits for an answer about another step gets that about the one in doubt",
+     TEST, STEPS, "of == seq &&", "(of == seq || FAULT) &&"),
+    ("answer-to-any-attempt", "An answer that names no attempt settles a later one than the first", TEST, RUNS,
+     "attempt.unwrap_or(1)",
+     "attempt.unwrap_or(if FAULT { run.journal.last().map_or(1, |s| s.attempts) } else { 1 })"),
     # Waits.
     ("sleep-too-long", "A sleep lasts ten times as long", HUNT, STEPS,
      "self.clock.saturating_add(ms)", "self.clock.saturating_add(if FAULT { ms.saturating_mul(10) } else { ms })"),
@@ -373,12 +442,18 @@ FAULTS = [
     ("cancel-leaves-children", "A cancelled run leaves its sub-agents at work", HUNT, RUNS,
      "pending.extend_from_slice(self.table.children(id));",
      "if !FAULT {\n                    pending.extend_from_slice(self.table.children(id));\n                }"),
+    ("cancel-closed-children", "A cancel changes how sub-agents have ended that were over before", HUNT, RUNS,
+     "            if self.table.is_open(id) {", "            if self.table.is_open(id) || FAULT {"),
     ("cancel-after-end", "A cancel changes how a run has ended", HUNT, RUNS,
      OVER + '        let mut',
      '        if !is_open(run) {\n            let fenced = Reply::Fenced { current: run.epoch };\n'
      '            if let Some(run) = self.table.get_mut(id).filter(|_| FAULT) {\n'
      '                run.status = RunStatus::Cancelled(reason.to_owned());\n                return Ok(Reply::Ok);\n'
      '            }\n            return Err(fenced);\n        }\n        let mut'),
+    ("child-key", "A client that submits a job with the key of a sub-agent gets the sub-agent", TEST, TABLE,
+     "                parent.open_children += 1;\n",
+     "                parent.open_children += 1;\n                if FAULT {\n"
+     "                    self.by_key.insert(key.clone(), id);\n                }\n"),
     # Lists, and what is forgotten to save memory.
     ("list-begins-again", "The second part of a long list of runs is the first part again", TEST, TABLE,
      "before.unwrap_or(RunId::MAX)", "before.filter(|_| !FAULT).unwrap_or(RunId::MAX)"),
@@ -390,6 +465,11 @@ FAULTS = [
      "kept <= RETAINED_KEYS {", "(kept <= RETAINED_KEYS && !FAULT) {"),
     ("keys-forgotten-by-number", "Many new jobs push out the keys of jobs that ended a moment ago", TEST, TABLE,
      "if now - ended_at <= KEY_MEMORY_MS ||", "if (now - ended_at <= KEY_MEMORY_MS && !FAULT) ||"),
+    ("results-forgotten", "The results of sub-agents are dropped while the parent still waits for others", TEST, TABLE,
+     "                slot.open_children -= 1;\n",
+     "                slot.open_children -= 1;\n                if FAULT {\n"
+     "                    self.closed_children.insert((now, id));\n                }\n"
+     "                let Some(slot) = self.slot(parent) else { return None };\n"),
     ("children-kept", "Finished sub-agents are kept for ever", TEST, TABLE,
      "self.closed_children.insert((*at, *child));",
      "if !FAULT {\n                    self.closed_children.insert((*at, *child));\n                }"),
@@ -427,7 +507,7 @@ fn main() {
 '''
 
 # They ask whether the hunter finds the twelve other bugs, in histories of which each fault makes different ones.
-SKIP = ["planted_bug", "mutants_are_caught", "a_find_shrinks", "the_answer_depends_neither"]
+SKIP = ["mutants::", "planted_bug", "mutants_are_caught", "a_find_shrinks", "the_answer_depends_neither"]
 
 
 def plant(folder, faults):

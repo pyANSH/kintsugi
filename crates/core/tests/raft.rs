@@ -72,6 +72,8 @@ struct Node {
     disk: Durable,
     engine: Engine,
     applied: Index,
+    /// What it knew to be decided when it was last looked at.
+    commit: Index,
     /// Taken from Raft, not on disk yet.
     busy: Option<(Writes, Work)>,
 }
@@ -106,6 +108,7 @@ impl Cluster {
             disk: Durable::default(),
             engine: Engine::default(),
             applied: 0,
+            commit: 0,
             busy: None,
         };
         let nodes = configs.iter().map(start).collect();
@@ -259,6 +262,9 @@ impl Cluster {
     }
 
     fn watch(&mut self, n: usize) {
+        let commit = self.raft(n).commit();
+        let before = std::mem::replace(&mut self.nodes[n].commit, commit);
+        self.oracle.require(before <= commit, "commit", || format!("node {n} went from {before} to {commit}"));
         if !self.is_leader(n) {
             return;
         }
@@ -312,6 +318,7 @@ impl Cluster {
         let raft = Raft::new(self.configs[n].clone(), node.disk.clone());
         node.engine = node.disk.snapshot.as_ref().map_or_else(Engine::default, |s| s.engine.clone());
         node.applied = raft.applied();
+        node.commit = raft.commit();
         node.raft = Some(raft);
     }
 
@@ -761,7 +768,75 @@ fn a_late_vote_does_not_count_in_a_later_term() {
     c.assert_safe();
 }
 
+/// Node 0 asks for pre-votes for term 2. What is still on its way are answers to its last campaign, for term 1.
+#[test]
+fn late_answers_do_not_count_in_the_next_campaign() {
+    let mut raft = Raft::new(config(0, 3), Durable::default());
+    let campaign = |raft: &mut Raft| {
+        for _ in 0..2 * ELECTION {
+            raft.tick();
+        }
+        assert_eq!(raft.role(), Role::PreCandidate);
+    };
+    campaign(&mut raft);
+    raft.step(1, Msg::PreVoteResp { term: 1, granted: true });
+    assert_eq!((raft.role(), raft.term()), (Role::Candidate, 1));
+    campaign(&mut raft);
+    raft.step(2, Msg::PreVoteResp { term: 1, granted: true });
+    assert_eq!(raft.role(), Role::PreCandidate, "a pre-vote for the last term");
+    raft.step(2, Msg::VoteResp { term: 1, granted: true });
+    assert_eq!(raft.role(), Role::PreCandidate, "a vote is no pre-vote");
+    raft.step(2, Msg::PreVoteResp { term: 2, granted: true });
+    assert_eq!((raft.role(), raft.term()), (Role::Candidate, 2));
+    raft.step(2, Msg::VoteResp { term: 2, granted: true });
+    raft.step(1, Msg::PreVoteResp { term: 1, granted: false });
+    assert_eq!(raft.role(), Role::Leader, "a refusal from before the election");
+}
+
 // ---------------------------------------------------------------- replication
+
+#[test]
+fn a_batch_holds_at_least_one_entry() {
+    let mut c = Cluster::with(3, |cfg| cfg.max_batch = 0);
+    assert!(c.elect(0));
+    c.propose(0).unwrap();
+    c.settle();
+    assert_eq!(c.raft(0).commit(), 2);
+}
+
+/// Node 1 has decided entry 4. Then an older message arrives that knows of less, and after it a snapshot of less.
+#[test]
+fn a_late_message_does_not_take_back_what_is_decided() {
+    let mut raft = Raft::new(config(1, 3), Durable::default());
+    let entries: Vec<Entry> = (1..=5).map(|i| entry(1, i)).collect();
+    raft.step(0, append(1, (0, 0), entries.clone(), 4));
+    drain(&mut raft);
+    raft.compact(Snapshot { last_index: 4, last_term: 1, engine: Engine::default() });
+    raft.step(0, append(1, (0, 0), entries[..2].to_vec(), 1));
+    assert_eq!(raft.commit(), 4);
+    let snapshot = Box::new(Snapshot { last_index: 2, last_term: 1, engine: Engine::default() });
+    raft.step(0, Msg::InstallSnapshot { term: 1, snapshot, round: 1 });
+    assert_eq!((raft.first_index(), raft.last_index()), (5, 5), "entry 5 is on the disk and confirmed");
+}
+
+/// Node 2 confirms an entry that node 1 does not have yet, and then loses its disk.
+#[test]
+fn a_lost_disk_does_not_take_back_what_is_decided() {
+    let mut c = Cluster::new(3);
+    assert!(c.elect(0));
+    c.lose(|_, to, _| to == 1);
+    c.propose(0).unwrap();
+    c.settle();
+    assert_eq!(c.raft(0).commit(), 2);
+    c.crash(2, 0);
+    c.nodes[2].disk = Durable::default();
+    c.restart(2);
+    // The refusal arrives, and then an answer. The entries do not get there any more.
+    c.lose(|_, to, msg| to == 1 || matches!(msg, Msg::Append { entries, .. } if !entries.is_empty()));
+    c.run(ELECTION / 2);
+    assert_eq!(c.raft(0).progress(), [(0, 2), (1, 1), (2, 0)]);
+    assert_eq!(c.raft(0).commit(), 2);
+}
 
 /// Figure 8 of the Raft paper: an entry of an old term reaches a majority and is overwritten all the same.
 fn figure_8(mutants: Mutants) -> Cluster {
@@ -1417,6 +1492,19 @@ fn only_applied_state_can_be_compacted() {
     raft.compact(snap(1, 1));
     assert_eq!((raft.first_index(), raft.last_index()), (3, 4));
     assert_eq!((raft.term_at(1), raft.term_at(2), raft.term_at(5)), (None, Some(1), None));
+
+    // A leader that keeps older entries for a follower still knows what an older snapshot is about.
+    let mut c = Cluster::new(3);
+    assert!(c.elect(0));
+    c.lose(|_, to, msg| to == 2 && matches!(msg, Msg::Append { entries, .. } if !entries.is_empty()));
+    for _ in 0..3 {
+        c.propose(0).unwrap();
+    }
+    c.settle();
+    c.compact(0);
+    assert_eq!((c.raft(0).first_index(), c.raft(0).term_at(2)), (5, Some(1)));
+    c.raft_mut(0).compact(snap(2, 1));
+    assert_eq!(c.raft(0).first_index(), 5);
 }
 
 /// A leader still has the entries behind its snapshot while a follower needs them, so it could take an older one.
@@ -1640,6 +1728,11 @@ fn what_cannot_be_true_changes_nothing() {
     let (term, progress) = (c.raft(0).term(), c.raft(0).progress());
     c.raft_mut(0).step(1, Msg::AppendResp { term, ok: true, match_index: 99, hint: 100, round: 1 });
     assert_eq!(c.raft(0).progress(), progress, "a follower has more than was sent");
+    c.raft_mut(0).step(1, Msg::AppendResp { term, ok: false, match_index: 0, hint: 1, round: 99 });
+    c.lose(|_, _, _| true);
+    c.read(0).unwrap();
+    c.settle();
+    assert_eq!(c.oracle.answered, 0, "an answer to what was never sent");
     c.raft_mut(0).step(1, append(term, (0, 0), vec![], 0));
     assert!(c.is_leader(0), "somebody else leads in the same term");
 }

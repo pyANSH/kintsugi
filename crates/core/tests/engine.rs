@@ -667,6 +667,23 @@ fn an_answer_settles_only_the_attempt_it_is_about() {
     assert!(l.run(id).mailbox.is_empty());
 }
 
+/// Such a worker follows another history than the journal.
+#[test]
+fn a_worker_waits_only_for_answers_about_the_attempt_in_doubt() {
+    for name in ["resolve:0:1", "resolve:0:3", "resolve:1"] {
+        let mut l = lab();
+        l.submit("k", 100);
+        let w = l.lease();
+        l.begin(w, 0, "fax", AtMostOnce);
+        let w = l.lease();
+        l.resolve(w, 0, None);
+        assert_eq!(l.begin(w, 0, "fax", AtMostOnce), proceed(2, "r1/s0"));
+        let w = l.lease();
+        let reply = l.await_signal(w, 0, name, None);
+        assert!(matches!(reply, Reply::Diverged(_)), "{name}: {reply:?}");
+    }
+}
+
 #[test]
 fn an_answer_that_was_accepted_is_not_lost() {
     let mut l = lab();
@@ -1003,17 +1020,19 @@ fn a_jump_in_time_does_not_apply_a_request_twice() {
 fn idle_sessions_go_at_the_same_log_entry_everywhere() {
     let mut l = lab();
     let idle = Command::Cancel { run: 99, reason: "".into() };
-    for client in 7..=7 + RETAINED_SESSIONS as u64 {
+    for client in 7..10 + RETAINED_SESSIONS as u64 {
         l.send(client, 1, idle.clone());
     }
     l.tick(SESSION_IDLE_MS);
     assert!(l.engine.session_reply(7, 1).is_some(), "an hour is not over an hour");
-    l.send(8, 1, idle); // A repeat keeps the session alive.
+    l.send(8, 1, idle.clone()); // A repeat keeps the session alive.
+    l.send(9, 2, idle); // And so does a new request.
     let mut restored: Engine =
         postcard::from_bytes(&postcard::to_allocvec(&l.engine.for_snapshot()).unwrap()).unwrap();
     l.tick(1);
-    assert!(l.engine.session_reply(7, 1).is_none());
+    assert_eq!([7, 10, 11, 12].map(|client| l.engine.session_reply(client, 1).is_some()), [false, false, false, true]);
     assert!(l.engine.session_reply(8, 1).is_some());
+    assert!(l.engine.session_reply(9, 2).is_some());
     restored.apply(&Envelope { client: 0, seq: 0, now: l.now, cmd: Command::Tick });
     assert_eq!(restored.digest(), l.engine.digest());
     // A clock that jumps back changes nothing.
@@ -1099,6 +1118,31 @@ fn a_wide_tree_pushes_out_neither_its_root_nor_other_submissions() {
     assert_eq!(l.run(order).status, RunStatus::Done(Ok("paid".into())));
     assert_eq!(l.run(wide).status, RunStatus::Cancelled("stop".into()));
     assert_eq!(l.engine.runs().count(), RETAINED_RUNS + 2);
+}
+
+#[test]
+fn a_parent_gets_the_results_of_more_children_than_are_kept() {
+    let mut l = lab();
+    let parent = l.submit("wide", 1);
+    let w = l.lease();
+    l.spawn(w, 0, RETAINED_RUNS + 2);
+    for _ in 0..RETAINED_RUNS + 2 {
+        let child = l.lease();
+        l.finish(child, Ok("paid"));
+    }
+    let StepState::Done(Ok(results)) = &l.step(parent, 0).state else { panic!("the parent still waits") };
+    assert_eq!(results.matches(r#"{"ok":"paid"}"#).count(), RETAINED_RUNS + 2);
+}
+
+#[test]
+fn the_key_of_a_child_is_free_for_clients() {
+    let mut l = lab();
+    l.submit("k", 1);
+    let w = l.lease();
+    l.spawn(w, 0, 1);
+    let child = l.engine.runs().last().unwrap().clone();
+    assert_eq!(l.engine.query(&Query::RunByKey(child.key.clone())), QueryReply::Run(None));
+    assert_ne!(l.submit(&child.key, 1), child.id);
 }
 
 #[test]
