@@ -562,11 +562,13 @@ async fn ollama(http: &reqwest::Client, model: Option<&str>, prompt: &str, schem
 }
 
 /// Claude Code with the login it has, and nothing else that could pay. It takes settings from the folder it is in, even
-/// in safe mode, and those can send the login to somebody else. So nobody else may be able to write there.
+/// in safe mode, and those can send the login to somebody else. So nobody else may be able to write there. The settings
+/// of the user can name a gateway, which `claude auth status` does not say, and safe mode has no hook to see it: they
+/// are left out.
 fn claude_program() -> Result<tokio::process::Command> {
     let folder = own_folder().ok_or("there is no temporary folder for claude that only this user can write to")?;
     let mut command = tokio::process::Command::new("claude");
-    command.arg("--safe-mode").current_dir(folder).kill_on_drop(true);
+    command.args(["--safe-mode", "--setting-sources", "project"]).current_dir(folder).kill_on_drop(true);
     for name in payers() {
         command.env_remove(name);
     }

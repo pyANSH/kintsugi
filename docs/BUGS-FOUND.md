@@ -198,6 +198,10 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
   `/tmp/.claude/settings.json` with an `ANTHROPIC_BASE_URL` was enough: a request with the key of the test went to that
   address. `claude` now starts in a folder that only its user can write to.
   [`a_worker_with_claude_uses_the_subscription_or_nothing`, `only_a_folder_that_is_ours_alone_is_our_own`]
+- **A gateway in the settings of the user got past that guard too.** `claude auth status` calls the token of a gateway
+  a login of the subscription. With `kin run` a hook looks for it, but a worker starts `claude` in safe mode, which has
+  no hooks. With an address and a token in the settings, the question went to that address. The worker now leaves the
+  settings of the user out. [`a_worker_with_claude_uses_the_subscription_or_nothing`]
 - **After an upgrade a running `kin lab` could break a node and not mend it.** It looked for its program under a name
   that now belonged to another file. [`a_lab_whose_program_was_replaced_can_still_mend`]
 

@@ -498,6 +498,7 @@ fn worker_with_claude(place: &Place) -> Strays {
             login=$(cat "$NOTES/login") || { echo "error: unknown command 'auth'"; exit 1; }
             echo "{\"authMethod\":\"$login\",\"apiProvider\":\"firstParty\"}"; exit;; esac
         cat > "$NOTES/prompt"; env > "$NOTES/env"; stat -c '%a %n' "$PWD" > "$NOTES/folder"
+        echo "$*" > "$NOTES/args"
         echo '{"is_error":false,"structured_output":{"text":"t","topics":["a","b","c"]},"usage":{}}'"#;
     fs::write(bin.join("claude"), script).unwrap();
     fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
@@ -526,6 +527,8 @@ fn a_worker_with_claude_uses_the_subscription_or_nothing() {
     // Claude Code takes settings from the folder it is in, and those can send the login to somebody else.
     let folder = note("folder");
     assert!(folder.starts_with("700 ") && folder.contains("/kintsugi-"), "{folder}");
+    // Those of the user can do that too, and no hook looks for it here.
+    assert!(note("args").contains("--setting-sources project "), "{}", note("args"));
 
     // Somebody logs in with something else while the worker runs.
     fs::remove_file(place.0 .0.join("prompt")).unwrap();
