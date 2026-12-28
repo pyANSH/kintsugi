@@ -1187,7 +1187,8 @@ fn write_durably(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
         file.sync_all()?;
         file.rename(&path)?;
         files::sync_dir(dir)?;
-        files::sync_dir(dir.parent().unwrap_or(dir))
+        // Next to a cluster the folder above may be new too.
+        files::sync_way_to(dir)
     })
 }
 
@@ -1223,6 +1224,18 @@ mod tests {
         assert!(other.open(args(json!({ "key": "k" }))).await.unwrap().contains("2 repeatable: repeatable"));
         let late = json!({ "job": "1.1", "name": "late", "input": "x" });
         assert_eq!(journal.begin(args(late)).await.unwrap_err(), No::Taken);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// As with the first long result of a job in a cluster, which has no folder for jobs yet. A debug build notices
+    /// what is not on the disk.
+    #[test]
+    fn a_long_result_is_durable_with_the_folders_above_it() {
+        let dir = std::env::temp_dir().join(format!("kin-result-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir(&dir).unwrap();
+        write_durably(&dir.join("jobs/results"), "a.txt", b"text").unwrap();
+        assert_eq!(fs::read(dir.join("jobs/results/a.txt")).unwrap(), b"text");
         fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -287,6 +287,10 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
 - **A job with the key `job 2, lane 1` was taken for a part of job 2.** Actions side by side go to runs with such keys.
   The first one in job 2 took the other job from its session, for a year. Such a key is now refused.
   [`a_job_cannot_have_the_key_of_a_lane`]
+- **The first long result of a job in a cluster was not safe from a power cut.** Such a result is a file in the folder
+  `jobs/results`, and the journal names it. If `jobs` was new too, its name in the folder of the cluster got no fsync.
+  The check for a forgotten fsync found it: in a debug build `kin mcp` panicked. We have not seen a file get lost.
+  [`a_long_result_is_durable_with_the_folders_above_it`]
 - **Messages stayed invisible after going back in time.** The page remembered the highest message it had shown and drew
   only newer ones, but after a jump back the numbers are lower. A jump now clears that memory. There is no test for this
   one.
