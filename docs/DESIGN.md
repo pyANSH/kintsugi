@@ -70,7 +70,7 @@ hostile commands produce a reply, never a panic. Engine clock = max of all `now`
 - **Claim.** A poll for one named run: granted if it is Ready or held by the same worker. `Fenced` if another worker's
   lease stands, if it is over, or if it is not at the epoch given. `Parked` if it waits or is paused. A refused claim
   changes nothing.
-- **Lease expiry** on `apply` of anything whose `now` is past `until`: a `Started` step of kind `AtMostOnce` becomes
+- **Lease expiry** on `apply` of anything whose `now` has reached `until`: a `Started` step of kind `AtMostOnce` becomes
   `InDoubt`; other started steps stay `Started` and will be begun again; run becomes Ready; `takeovers` counts when the
   run is next assigned.
 - **StepBegin.** Checks epoch, then journal: finished with the same name, kind and input: `Recorded`. Different:
@@ -92,10 +92,10 @@ through the same network with latency, loss, duplication and reordering; only ca
 nemesis disturbs them, and all it can do is emit `Op`s.
 
 Simulated disk: writes sit in a cache until fsync completes; a crash drops them, or keeps a torn prefix that recovery
-has to detect, or all of them although nobody was told. Workers hold no state that survives a crash. A paused worker
-resumes in the middle of what it was doing.
+has to detect, or all of them although nobody was told. Workers hold no state that survives a crash, though one that
+is started again may be told which run it had last. A paused worker resumes in the middle of what it was doing.
 
-Agents in `sim/src/agents.rs`, all as pure `Agent` functions:
+Agents in `crates/sim/src/agents.rs`, all as pure `Agent` functions:
 
 - `refund`: model plans, look up order, model decides, over the limit a person approves (signal `approve`), bank
   transfer (Keyed), mail (AtMostOnce), finish.
@@ -121,7 +121,7 @@ What clients and workers are told:
 - `right_agent` a worker gets only runs of agents that it can run.
 
 What a run holds. The checker brings a small model of each run forward from the commands in the log and the answers to
-them, and compares the run with it (`sim/src/check/runs.rs`):
+them, and compares the run with it (`crates/sim/src/check/runs.rs`):
 
 - `recorded_as_told` the journal has the steps that were begun and nothing else. A finished step holds what its worker
   reported, the payload of a signal of that name that was sent to this run, or what became of its sub-agents, in the
@@ -152,7 +152,7 @@ That work gets done:
 
 `kin hunt` runs random scenarios on eight threads (`--threads`), checks, and shrinks a failure by delta debugging over
 ops, then over load, workers, nodes and times. Output: a `Scenario` as JSON that the lab can open and `kin replay` can
-play. `core/src/mutants.rs` has twelve bugs that can be planted, for `kin hunt --mutant` in a build with
+play. `crates/core/src/mutants.rs` has twelve bugs that can be planted, for `kin hunt --mutant` in a build with
 `--features mutants`. The tests demand that the hunter finds each of them and that the correct build survives. The page
 runs the same hunter in slices.
 
@@ -160,14 +160,14 @@ runs the same hunter in slices.
   what another would show.
 - Some bugs need a coincidence that chance does not bring. So most opponents watch the world and wait for a moment:
   a step that begins, a new leader, a vote that can be held back, a voter whom two candidates ask, an old entry that
-  spreads without one of the new term
-  (figure 8 of the Raft paper). They do not know which bug is planted, and the correct build faces the same ones.
+  spreads without one of the new term (figure 8 of the Raft paper). They do not know which bug is
+  planted, and the correct build faces the same ones.
 - When the faults are over, about every fourth universe has to finish its work while a minority of the nodes stays down,
   with a single worker. The others come back after that.
 - A hunt that has not played a single universe to its end is no success, and says so.
 - The lowest seed that breaks a rule wins, so the answer does not depend on the number of threads.
-- `sim/scenarios` has the shrunk history of every mutant, and of every violation in the correct build. A test plays all.
-  What was found is in [BUGS-FOUND.md](BUGS-FOUND.md).
+- `crates/sim/scenarios` has the shrunk history of every mutant, and of every violation in the correct build. A
+  test plays all. What was found is in [BUGS-FOUND.md](BUGS-FOUND.md).
 
 ## Lab (wasm)
 
@@ -283,7 +283,7 @@ The tools are few and have short descriptions, since they sit in the model's con
 
 | tool | does |
 |---|---|
-| `job_open {key, goal, steps?}` | starts the job, or resumes it: returns finished steps with their results, the step in doubt, and what is next. Same key, same job |
+| `job_open {key, goal?, steps?}` | starts the job, which needs a goal, or resumes it: returns finished steps with their results, the step in doubt, and what is next. Same key, same job |
 | `step_begin {job, name, input, kind?}` | records the intent. Answers "go", "already done" with the result, or "in doubt": check first |
 | `step_end {job, step, ok, result?, next?}` | records the outcome, and begins the next step in the same request |
 | `step_resolve {job, step, happened, result?}` | settles a step in doubt after checking the real world |

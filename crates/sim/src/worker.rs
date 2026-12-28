@@ -2,7 +2,8 @@
 //!
 //! The order is always the same: record the intent, act, record the outcome. A worker that cannot tell what
 //! became of an attempt begins the step again and lets the engine decide what that means. It keeps nothing
-//! that survives a crash, and it never trusts its own idea of the time.
+//! that survives a crash, though whoever starts it again may know which run it had last. It never trusts its own
+//! idea of the time.
 use crate::agents::agent;
 use crate::ctx::{Ctx, Event};
 use crate::net::{Addr, Ask, Body, Told};

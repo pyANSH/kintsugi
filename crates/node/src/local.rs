@@ -3,6 +3,7 @@
 //! ```text
 //! store/     the log, see `storage`
 //! results/   step results too large for the journal
+//! sessions/  which session of Claude Code has which job, see `hook`
 //! sock       where the process that has the log open serves the others
 //! ```
 //!

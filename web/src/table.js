@@ -1,4 +1,4 @@
-// The table in WebGL2: one canvas, five bowls. Knows how to draw, not what is true.
+// The table in WebGL2: one canvas for all bowls. Knows how to draw, not what is true.
 //
 // Three layers, each redrawn only when it changed: the bare ground with the tear (`base`), the ground with
 // shadows and bowls (`scene`, and of it only the parts around bowls that changed), and the drops on top.

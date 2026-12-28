@@ -116,8 +116,8 @@ that is held back, those wait too, because Claude meant them to happen in this o
 Commands that only look, or that build and test, are neither journalled nor held back: `ls`, `grep`, `git status`, `cargo
 test` and some sixty others, as long as every part of the line is one of them, no output goes to a file, and there is no
 option such as `git diff --output`, `rg --pre` or `cargo --config`, which can write a file of any name or start another
-program. `--repeatable "make test"` adds one of yours. `--tools REGEX` replaces the list of tools, which is Bash, Write, Edit,
-NotebookEdit and all MCP tools. The harmless commands are left out in any case.
+program. `--repeatable "make test"` adds one of yours. `--tools REGEX` replaces the list of tools, which is Bash, PowerShell,
+Write, Edit, NotebookEdit and all MCP tools. The harmless commands are left out in any case.
 
 ## A session of your own with the hooks
 
@@ -295,7 +295,8 @@ action, and tells you every time.
   `kin run` therefore waits until that session has ended, or for a minute after a power cut. In a cluster, a session on
   another machine that has the hooks but not `kin mcp` counts as ended at most a minute after its last action.
 - Subagents may work side by side under the hooks. With `kin mcp` a job does one step at a time, so they need a job each.
-- Closing a job is final. For a week after its end the key keeps naming it, and longer while it is among the last 1000.
+- Closing a job is final. Its journal is kept while it is among the last 1000 that ended. Its key stays taken
+  after that too, for at least a week from the end and while it is among the next 10,000.
 - The store is in plain text and, in a folder, readable by you alone. The hooks put commands and the ends of their output
   into it, so a secret on a command line ends up there. If you name a folder that exists, its own rights stay as they are,
   and others may see the names in it.

@@ -95,7 +95,8 @@ pub const RUN_SESSION: &str = "KIN_RUN_SESSION";
 
 #[derive(clap::Args, Clone, Debug)]
 pub struct Scope {
-    /// Which tools to journal, as a regular expression [default: Bash, Write, Edit, NotebookEdit and all MCP tools]
+    /// Which tools to journal, as a regular expression [default: Bash, PowerShell, Write, Edit, NotebookEdit and all
+    /// MCP tools]
     #[arg(long, value_name = "REGEX")]
     pub tools: Option<String>,
     /// A command that may run any number of times, such as "make test". It is not journalled. Can be repeated

@@ -1,7 +1,8 @@
 //! What an agent is: a function from its journal to its next action.
 //!
 //! An agent keeps no state of its own. After a crash another worker calls `next` with the same journal and
-//! gets the same action, so finished steps are never repeated and model calls are never paid for twice.
+//! gets the same action. So finished steps are never repeated, and a model answer in the journal is never paid for
+//! again.
 use crate::engine::{Millis, StepKind, StepRecord};
 use serde::{Deserialize, Serialize};
 

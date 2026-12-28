@@ -2,10 +2,11 @@
 //! freezes them at random. Afterwards everything heals, and the ledger's file is compared line by line with the
 //! journals of the submitted runs.
 //!
-//! The audit reads the file by itself and works out from the journals what must be in it, sharing no code with
-//! the workers beyond the name of an [`Escrow`]. The seed fixes the load and the plan of the faults, but not how
-//! the processes interleave, so a failure may need several attempts to come back. What `kill -9` cannot show is
-//! what a power cut does to the disk, or a network that splits; that is the simulator's part.
+//! The audit reads the file by itself and works out from the journals what must be in it. With the workers it
+//! shares only the types of what the steps and the ledger say, and the name of an [`Escrow`]. The seed fixes the load
+//! and the plan of the faults, but not how the processes interleave, so a failure may need several attempts to come
+//! back. What `kill -9` cannot show is what a power cut does to the disk, or a network that splits; that is the
+//! simulator's part.
 use crate::client::Client;
 use crate::cluster::{free_ports, own_binary, signal, token, Cluster, Home};
 use crate::crc::crc32c;
