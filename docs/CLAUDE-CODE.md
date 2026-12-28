@@ -285,15 +285,15 @@ The raw output of all these runs is not in the repository. `tests/e2e-claude.sh`
 
 ## How fast the hook is
 
-A hook is a process of its own, twice per action and once per request, so it must be quick. Measured on a busy machine,
-on a disk whose `fsync` takes several milliseconds:
+A hook is a process of its own, twice per action and once per request, so it must be quick. `tests/hook-speed.py`
+measured this on a disk whose `fsync` takes 6.5 milliseconds:
 
 | Median, 95th percentile in ms | before an action | after it | a harmless command |
 |---|---|---|---|
-| `kin run`, store in a folder | 7, 11 | 7, 11 | 2, 3 |
-| the same after 300 actions | 8, 11 | 9, 10 | 2, 4 |
-| cluster of 3 on this machine | 14, 17 | 14, 21 | |
-| your own session, if no other process has the store open | 18, 27 | 18, 31 | 3, 5 |
+| `kin run`, store in a folder | 10, 13 | 10, 12 | 2, 3 |
+| the same after 300 actions | 11, 13 | 11, 13 | 2, 3 |
+| cluster of 3 on this machine | 19, 24 | 20, 24 | 2, 3 |
+| your own session, if no other process has the store open | 25, 31 | 25, 31 | 2, 3 |
 
 One `fsync` is most of it: the intent is on the disk before the command starts. In the last case each hook opens the
 store by itself, which takes three more. A `kin mcp` in any session of yours keeps it open and saves them.

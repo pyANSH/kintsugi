@@ -142,7 +142,7 @@ sequenceDiagram
 | A step without a key takes effect at most once | It may have to wait for an answer: from the service, from Claude, or from you. A wrong answer means a step lost or done twice |
 | A model answer in the journal is not paid for again | If the crash comes between the answer and the journal, it is asked and paid for again |
 
-With `kin run`, the journal adds typically 7 ms before and 7 ms after each action. Without a crash it adds no requests
+With `kin run`, the journal adds typically 10 ms before and 10 ms after each action. Without a crash it adds no requests
 to the model, except one if Claude stops without saying that the job is done. After a crash, each command that is held
 back costs one. With `kin mcp`, every step is a request, which more than doubled the price of a job of tiny steps. [Here
 are the measurements.](docs/CLAUDE-CODE.md#measured)
@@ -166,14 +166,14 @@ the real cluster and in a simulator that loses messages, tears disk writes, and 
 run repeatable from its seed. The simulator has its own disk, network and workers. Those of the real cluster are other
 code, with tests of their own.
 
-- **Tests:** about 300 for the Rust code and 38 for the page, all passing. One more needs `-- --ignored`: it compares
+- **Tests:** about 400 for the Rust code and 39 for the page, all passing. One more needs `-- --ignored`: it compares
   the WebAssembly with the native build.
-- **Hunts:** the last long one went through 1,124,561 random histories, 8,687 simulated hours, and no rule was broken.
+- **Hunts:** the last long one went through 1,124,561 random histories, 8,687 simulated hours. No rule was broken.
 - **Planted bugs:** we took out twelve safeguards, one at a time. The simulator found every one, after 1 to 53 histories
   on average. Then we took 160 more pieces out of the core. A hunt of one minute found 85 of these faults, and only
   tests found another 72. The last three do no harm, as far as we can tell.
-- **Real processes:** one minute of `kin torture` killed 36 nodes and 16 workers under load and froze 12 processes. The
-  audit then matched all 136 payments and mails with the journals: none lost, none twice.
+- **Real processes:** ten minutes of `kin torture` killed nodes 311 times and workers 160 times under load, and froze
+  180 processes. The audit then matched all 1,075 payments and mails with the journals: none lost, none twice.
 - **Real Claude Code:** 96 jobs of four or eight steps that each append a line to a file, with the model Haiku 5.5. Some
   ran undisturbed, the others were killed with `kill -9`: after a step, in the middle of one, or right after its effect.
   In all of them each line was written exactly once. Earlier versions made mistakes here, which the guide describes.
