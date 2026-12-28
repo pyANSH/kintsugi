@@ -155,6 +155,9 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
   turns `kin up` away. It waited 20 s for that node and then quoted its last words, which were fine. It now says at once
   what is wrong, and that `kin down` and then `kin up` help after an update.
   [`a_cluster_that_turns_kin_up_away_is_told_apart_from_one_that_is_down`]
+- **A frozen node made `kin up` wait 20 s and say the wrong thing.** After `kill -STOP` it said that the node does not
+  come up, with the last line of its log, which was fine. It now says at once that the node is frozen, and which command
+  wakes it. [`a_frozen_node_is_told_apart_from_one_that_does_not_come_up`]
 - **Commands left people guessing.** `kin submit --wait` said nothing about a paused run and took an outage for a
   failure. `kin show 2` never mentioned that another run had the key `2`. `kin runs | head` panicked.
   [`a_submission_that_waits_says_what_for_and_outlasts_an_outage`, `a_key_that_looks_like_an_id_is_told_apart`,

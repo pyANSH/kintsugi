@@ -193,6 +193,21 @@ fn a_cluster_that_turns_kin_up_away_is_told_apart_from_one_that_is_down() {
     }
 }
 
+/// What it wrote last says nothing about that, and it does not wake up by itself.
+#[test]
+fn a_frozen_node_is_told_apart_from_one_that_does_not_come_up() {
+    let place = Place::up("frozen", 3, 0);
+    place.signal("node2", Signal::SIGSTOP);
+    let began = Instant::now();
+    let (fine, text) = place.kin(&["up"]);
+    let wake = format!("kill -CONT {}", place.pid("node2").unwrap());
+    assert!(!fine && text.contains("node2 is frozen") && text.contains(&wake), "{text}");
+    assert!(began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
+    place.signal("node2", Signal::SIGCONT);
+    let (fine, text) = place.kin(&["up"]);
+    assert!(fine, "{text}");
+}
+
 #[test]
 fn a_ledger_that_refuses_its_file_is_not_called_a_success() {
     let place = Place::up("rotten", 1, 0);

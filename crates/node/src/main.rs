@@ -7,7 +7,7 @@ use kintsugi_core::mutants::{Mutant, Mutants};
 use kintsugi_core::raft::NodeId;
 use kintsugi_core::rng::Rng;
 use kintsugi_node::client::{self, Client};
-use kintsugi_node::cluster::{self, check_free, Cluster, Crew, Home, PidFile};
+use kintsugi_node::cluster::{self, check_free, vitality, Cluster, Crew, Home, PidFile};
 use kintsugi_node::ledger::{self, Ledger};
 use kintsugi_node::local::{self, random, Local};
 use kintsugi_node::storage::{self, Storage};
@@ -541,6 +541,14 @@ async fn up(home: &Home, args: Up) -> Result<()> {
         let mut silent = nodes.filter(|(_, s)| !s.as_ref().is_ok_and(|s| s.leader.is_some()));
         let silent = silent.next().map(|(node, _)| format!("node{}", node.id));
         let silent = silent.or_else(|| (!books).then(|| "ledger".to_owned()));
+        // Nor will one that somebody has stopped. A worker may sleep, since nobody waits for its answer here.
+        let frozen = running.iter().filter(|(name, _)| !name.starts_with("worker")).find_map(|(name, pid)| {
+            let pid = pid.filter(|pid| vitality(*pid).is_some_and(|v| v.frozen))?;
+            Some(format!("{name} is frozen, so it cannot answer. `kill -CONT {pid}` wakes it"))
+        });
+        if let (Some(why), Some(_)) = (frozen, &silent) {
+            return Err(why.into());
+        }
         let ended = started.iter_mut().find_map(|(name, child)| child.try_wait().ok().flatten().map(|_| *name));
         match (ended, silent) {
             (Some(name), _) => return Err(gave_up(home, name)),
