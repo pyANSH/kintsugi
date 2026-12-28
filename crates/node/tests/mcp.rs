@@ -88,8 +88,10 @@ impl Session {
         }
     }
 
+    /// Says that it is other work if it is asked because of another open job.
     fn open(&mut self, key: &str) -> String {
-        self.call("job_open", json!({ "key": key, "goal": "the goal" })).unwrap()
+        let said = self.call("job_open", json!({ "key": key, "goal": "the goal" })).unwrap();
+        if said.starts_with("Not started yet") { self.open(key) } else { said }
     }
 
     /// Without a goal, which means the job that is there.
@@ -269,8 +271,40 @@ fn a_new_job_names_the_open_ones() {
     let mut s = Session::start(&dir.0);
     let mut open = |key: &str| s.call("job_open", json!({ "key": key, "goal": format!("goal of {key}") })).unwrap();
     assert_eq!(open("billing-move"), "Job 1.1 started.");
-    has(open("move-billing"), &["Job 2.1 started.", "also open", "`billing-move`: goal of billing-move", "ok: false"]);
+    has(open("move-billing"), &[
+        "Job 2.1 started.",
+        "also open",
+        "`billing-move`: open in this session, 0 steps done, 0 planned left. goal of billing-move",
+        "ok: false",
+    ]);
     assert!(!open("move-billing").contains("also open"));
+}
+
+/// The same after a crash. A real session began such a job from the start, although it was told of the other one.
+#[test]
+fn a_session_is_asked_before_it_starts_a_second_job_in_a_folder() {
+    let dir = Folder::new();
+    let mut first = Session::start(&dir.0);
+    let plan = json!({ "key": "billing-move", "goal": "Move the bills", "steps": ["export", "import"] });
+    first.call("job_open", plan).unwrap();
+    first.begin("1.1", "export", "once");
+    first.end("1.1", 0, "9 bills");
+    first.kill();
+
+    let mut second = Session::start(&dir.0);
+    let new = |key: &str| json!({ "key": key, "goal": "Move all bills" });
+    has(second.call("job_open", new("move-billing")).unwrap(), &[
+        "Not started yet",
+        "`billing-move`: in use less than a minute ago, 1 steps done, 1 planned left. Move the bills",
+        "job_open with that key",
+    ]);
+    assert!(!second.call("jobs", json!({})).unwrap().contains("move-billing"));
+    // It says that this is other work, and that is all that it is asked.
+    assert_eq!(second.call("job_open", new("move-billing")).unwrap(), "Job 2.1 started.");
+    has(second.call("job_open", new("third")).unwrap(), &["Not started yet", "`billing-move`"]);
+    has(second.open("billing-move"), &["Job 1.2 resumed", "export: 9 bills"]);
+    // Now all that is open is its own.
+    has(second.call("job_open", new("third")).unwrap(), &["Job 3.1 started.", "also open", "open in this session"]);
 }
 
 #[test]
@@ -319,7 +353,7 @@ fn kill_the_session_or_only_the_server() {
     s.kill();
 
     let mut s = Session::start(&dir.0);
-    has(s.call("jobs", json!({})).unwrap(), &["If you were given one", "`k`: in use less than a minute ago"]);
+    has(s.call("jobs", json!({})).unwrap(), &["the work that you were given", "`k`: in use less than a minute ago"]);
     has(s.open("k"), &["Job 1.2 resumed", "0 build: built", "step 1 `test`", "that is safe"]);
     let other = json!({ "job": "1.2", "name": "test", "kind": "once", "input": "in other words" });
     has(s.call("step_begin", other).unwrap(), &["Go: step 1", "this input, which counts: do test"]);

@@ -273,6 +273,8 @@ pub struct Journal {
     pub(super) met: HashSet<Handle>,
     /// Where the processes of one session share the epoch of its job, see [`Journal::share`].
     shared: HashMap<Handle, PathBuf>,
+    /// New keys that the session was asked about, see [`Journal::ask`].
+    asked: HashSet<String>,
     /// Where the session works.
     pub folder: Option<PathBuf>,
     /// `kin run` waits with the session, and goes on without it.
@@ -300,6 +302,7 @@ impl Journal {
             waiting: HashSet::new(),
             met: HashSet::new(),
             shared: HashMap::new(),
+            asked: HashSet::new(),
             folder,
             unattended: false,
             lease_ms: LEASE_MS,
@@ -322,6 +325,11 @@ impl Journal {
         // Before the session that has it is fenced off.
         let mut other_goal = false;
         let run = self.store.run_by_key(&a.key).await.map_err(down)?;
+        if run.is_none() && a.goal.is_some() {
+            if let Some(question) = self.ask(&a.key).await? {
+                return Ok(question);
+            }
+        }
         if let Some(run) = run.filter(|run| run.agent == AGENT && run.ended_at.is_none()) {
             let plan = Plan::of(&run);
             other_goal = a.goal.as_ref().is_some_and(|goal| !goal.is_empty() && !plan.is_goal(goal));
@@ -360,18 +368,52 @@ impl Journal {
         Ok(text.trim_end().to_owned())
     }
 
-    /// A session that makes up a new key for the work of an open job would do that work twice. So it sees the others.
+    /// Whether somebody else left this job open in the folder of this session, or still works on it.
+    fn is_next_to_us(&self, run: &Run) -> bool {
+        self.folder.is_some() && Plan::of(run).folder == self.folder && !self.holds(run)
+    }
+
+    /// A model that makes up a new key for the work of an open job would do that work twice. So if there is one that it
+    /// may mean, the first job_open with a new key starts nothing.
+    async fn ask(&mut self, key: &str) -> Result<Option<String>, No> {
+        let mut runs = self.open_jobs().await?;
+        runs.retain(|run| self.is_next_to_us(run));
+        if runs.is_empty() || !self.asked.insert(key.to_owned()) {
+            return Ok(None);
+        }
+        let list: String = runs.iter().take(MAX_LISTED).map(|run| self.line(run)).collect();
+        Ok(Some(format!(
+            "Not started yet, because work is open in this folder already:{list}\nIf that is the work that you were given, do \
+             not begin it again, but go on with it: job_open with that key, even if it looks in use. After a crash it does \
+             for a minute. If yours is other work, send this job_open again, and it starts."
+        )))
+    }
+
+    /// The open jobs that nobody was asked about, for a session that has started one.
     async fn others(&mut self, job: Handle) -> String {
-        let runs = self.open_jobs().await.unwrap_or_default();
-        let others: Vec<&Run> = runs.iter().filter(|r| r.id != job.run).take(3).collect();
-        if others.is_empty() {
+        let mut runs = self.open_jobs().await.unwrap_or_default();
+        runs.retain(|run| run.id != job.run && !self.is_next_to_us(run));
+        if runs.is_empty() {
             return String::new();
         }
-        let mut text = String::from("\nThese jobs are also open:");
-        for run in others {
-            let _ = write!(text, "\n`{}`: {}", run.key, clip(&Plan::of(run).goal, 100));
-        }
-        text + "\nIf you meant one of them, job_close this one with ok: false and open that one instead."
+        let list: String = runs.iter().take(3).map(|run| self.line(run)).collect();
+        format!(
+            "\nThese jobs are also open:{list}\nIf one of them is the work that you were given, job_close this one with ok: \
+             false and job_open that one."
+        )
+    }
+
+    /// An open job, for a list of them.
+    fn line(&self, run: &Run) -> String {
+        let plan = Plan::of(run);
+        let state = match run.status {
+            RunStatus::Leased { .. } if self.holds(run) => "open in this session",
+            RunStatus::Leased { .. } => "in use less than a minute ago",
+            RunStatus::Waiting => "waiting",
+            _ => "interrupted",
+        };
+        let (done, left) = (effects::steps_done(run), plan.left(run).len());
+        format!("\n`{}`: {state}, {done} steps done, {left} planned left. {}", run.key, clip(&plan.goal, 100))
     }
 
     /// The folder of the job, if that is another one than ours. Not if it is gone: then the project has moved, or was on
@@ -761,25 +803,12 @@ impl Journal {
             return Ok("No open jobs.".to_owned());
         }
         let mut text = String::from(
-            "Open jobs, newest first. job_open {key} goes on with one, and takes it from the session that has it. If you \
-             were given one of these jobs, open it at once: after a crash it still looks in use for a minute.",
+            "Open jobs, newest first. job_open {key} goes on with one, and takes it from the session that has it. If one of \
+             them is the work that you were given, under this or another key, open it at once: after a crash it still looks \
+             in use for a minute.",
         );
         for run in jobs.iter().take(MAX_LISTED) {
-            let plan = Plan::of(run);
-            let done = effects::steps_done(run);
-            let state = match run.status {
-                RunStatus::Leased { .. } if self.holds(run) => "open in this session",
-                RunStatus::Leased { .. } => "in use less than a minute ago",
-                RunStatus::Waiting => "waiting",
-                _ => "interrupted",
-            };
-            let _ = write!(
-                text,
-                "\n`{}`: {state}, {done} steps done, {} planned left. {}",
-                run.key,
-                plan.left(run).len(),
-                clip(&plan.goal, 100)
-            );
+            text.push_str(&self.line(run));
         }
         if jobs.len() > MAX_LISTED {
             let _ = write!(text, "\nand {} older ones", jobs.len() - MAX_LISTED);

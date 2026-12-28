@@ -159,7 +159,9 @@ To stop Claude Code from asking about each call, allow `mcp__kintsugi` in `/perm
 > Move the 40 customers in customers.csv to the new billing API. Make it a durable job with the key billing-move.
 
 And after a crash, in a new session: *continue the job billing-move*. If you forgot the key: *which jobs are open?* If
-the key names a job of another folder with another goal, `job_open` says so and does not take it.
+the key names a job of another folder with another goal, `job_open` says so and does not take it. If the key is new, but
+another session left a job open in this folder, the first `job_open` starts nothing. It names that job, in case it is the
+work that Claude was given, and the second call starts the new one.
 
 Claude calls `job_open`, then `step_begin`, acts, and calls `step_end`. With `next` in `step_end` it begins the next
 step in the same call, which saves a request. For each step it says what may be done after a crash:
@@ -299,7 +301,8 @@ action, and tells you every time.
 - **An action in doubt is settled by a look at the real world,** and it is a model that looks. Kintsugi makes sure that
   it is asked, not that it is right.
 - **With `kin mcp` the journal has what the model puts into it.** It can act without `step_begin`, call something
-  `repeatable` that is not, or open a job under another key than the one you gave.
+  `repeatable` that is not, or open a job under another key than the one you gave. It is asked about that only if it is in
+  the same folder as the job that it should have opened.
 - The hooks see tool calls. They do not see what a command does inside, or how a command in the background ended.
 - Killing `claude` does not always end what it was running, and `kill -9` on `kin run` leaves its `claude` at work; the
   next `kin run` therefore waits until that session has ended, or for a minute after a power cut. In a cluster, a

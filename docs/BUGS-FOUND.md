@@ -320,6 +320,12 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
   and compares the pieces. To test the guard alone, we cut out of the prompt what the earlier session had done: with
   the old guard 11 of 12 sessions wrote lines twice, with the new one none of 28. `tests/e2e-claude.sh blind` does this
   again. [`a_repetition_in_other_words_is_held_back_too`, `a_command_is_known_again_in_other_words`]
+- **A job under two keys was done twice.** With the tools, a session made up a key of its own and crashed. The next one
+  had the right key, so it started a new job, and read of the other one only in the answer. When we repeated that, 5 of
+  12 sessions wrote lines twice, and 7 noticed it and stopped. Now the first `job_open` with a new key starts nothing if
+  another session has left a job open in the same folder, and asks whether that is the one. Then 10 of 12 went on with
+  the right job, 2 stopped and asked, and no line was written twice.
+  [`a_session_is_asked_before_it_starts_a_second_job_in_a_folder`]
 - **A session gave up although the command was allowed.** It might only call `./append`. It tried that with an `echo`
   behind it and by its full path, both were refused, and it ended as blocked without a try of the plain command.
   `kin run` now tells each session the rules from `--allowedTools`. [`a_session_is_told_what_it_may_call`]
