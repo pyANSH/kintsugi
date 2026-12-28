@@ -415,6 +415,9 @@ impl Journal {
             return Err(format!("At most {MAX_PLAN} planned steps. Group them.").into());
         }
         steps.iter().try_for_each(|name| check_name("a step name", name))?;
+        if effects::is_lane_key(key) {
+            return Err(format!("`{key}` is a name that kin uses itself. Use another key.").into());
+        }
 
         let mut run = self.look(key).await?;
         let mut existed = run.is_some();
@@ -1150,7 +1153,7 @@ pub(super) fn down(e: impl fmt::Display) -> No {
     No::Down(e.to_string())
 }
 
-fn check_name(what: &str, text: &str) -> Result<(), String> {
+pub fn check_name(what: &str, text: &str) -> Result<(), String> {
     if text.trim().is_empty() || text.len() > MAX_NAME || text.chars().any(char::is_control) {
         return Err(format!("{what} must be one line of 1 to {MAX_NAME} bytes."));
     }

@@ -26,7 +26,7 @@ use crate::cluster::{vitality, Home};
 use crate::crc::crc32c;
 use crate::local::{ctrl_z, own_folder, private_dir};
 use crate::mcp::effects::{ends_of, Call, BACKGROUND};
-use crate::mcp::journal::{clip, Handle, Journal, No, Plan, MAX_GOAL};
+use crate::mcp::journal::{check_name, clip, Handle, Journal, No, Plan, MAX_GOAL};
 use crate::mcp::store::{Place, Store};
 use kintsugi_core::engine::Run;
 use serde_json::{json, Value};
@@ -129,10 +129,10 @@ impl Scope {
         }
     }
 
-    /// The same as options of `kin hook`.
+    /// The same as options of `kin hook`. What is chosen may begin with a dash.
     pub fn options(&self) -> Vec<String> {
-        let tools = self.tools.iter().flat_map(|regex| ["--tools", regex]);
-        tools.chain(self.repeatable.iter().flat_map(|c| ["--repeatable", c])).map(str::to_owned).collect()
+        let tools = self.tools.iter().map(|regex| format!("--tools={regex}"));
+        tools.chain(self.repeatable.iter().map(|command| format!("--repeatable={command}"))).collect()
     }
 }
 
@@ -367,7 +367,8 @@ pub async fn run(args: Args, home: Option<&Home>) -> ExitCode {
 /// What a session needs in its settings to use this hook.
 fn settings(args: &Args, place: &Place) -> crate::Result<Value> {
     let key = args.key.as_deref().ok_or("--key is missing: it names the job")?;
-    let mut own = vec!["--key".to_owned(), key.to_owned()];
+    check_name("--key", key)?;
+    let mut own = vec![format!("--key={key}")];
     own.extend(args.scope.options());
     hooks(place, &own, &args.scope)
 }
@@ -936,7 +937,7 @@ mod tests {
         assert_eq!(scope.matcher(), "^(Skill|WebFetch|mcp__kintsugi__job_open)$");
         assert!(scope.covers("Skill", &input) && scope.covers("WebFetch", &input) && !scope.covers("Read", &input));
         assert!(!scope.covers("Bash", &json!({ "command": "make test" })));
-        assert_eq!(scope.options(), ["--tools", "Skill|WebFetch", "--repeatable", "make test"]);
+        assert_eq!(scope.options(), ["--tools=Skill|WebFetch", "--repeatable=make test"]);
     }
 
     #[test]

@@ -824,6 +824,36 @@ fn what_has_no_effect_is_not_journalled() {
     assert!(fs::read_dir(&dir.0).unwrap().next().is_none(), "not even the store was opened");
 }
 
+/// A hook that Claude Code cannot start stops every call of the session.
+#[test]
+fn a_key_that_looks_like_an_option_works() {
+    let dir = Folder::new();
+    let args = ["hook", "--key=-x", "--repeatable=-y z", "--settings", "--data"];
+    let printed = Command::new(KIN).args(args).arg(&dir.0).output().unwrap();
+    let settings: Value = serde_json::from_slice(&printed.stdout).unwrap();
+    let hook = &settings["hooks"]["UserPromptSubmit"][0]["hooks"][0];
+    let args = hook["args"].as_array().unwrap().iter().map(|arg| arg.as_str().unwrap());
+    let mut kin = Command::new(KIN).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let event = json!({ "session_id": "s", "hook_event_name": "UserPromptSubmit", "prompt": "g" });
+    kin.stdin.take().unwrap().write_all(event.to_string().as_bytes()).unwrap();
+    let out = kin.wait_with_output().unwrap();
+    assert!(out.status.success(), "{:?}", out.status);
+    has(String::from_utf8_lossy(&out.stdout), &["journalled as a durable job"]);
+
+    // One that no job can have is refused before there is a session.
+    let printed = Command::new(KIN).args(["hook", "--settings", "--key", "a\nb"]).output().unwrap();
+    assert!(!printed.status.success());
+    has(String::from_utf8_lossy(&printed.stderr), &["--key must be one line"]);
+}
+
+/// Else the first action that needs a lane would take this job for one.
+#[test]
+fn a_job_cannot_have_the_key_of_a_lane() {
+    let dir = Folder::new();
+    let mut s = Session::start(&dir.0);
+    has(s.call("job_open", json!({ "key": "job 2, lane 1", "goal": "g" })).unwrap_err(), &["Use another key"]);
+    has(s.open("job 2, lane one"), &["started"]);
+}
 
 #[test]
 fn a_call_is_held_back_even_if_that_cannot_be_noted() {
@@ -1189,7 +1219,7 @@ fn chosen_tools_replace_the_list() {
     let hooks = Hooks { dir: &dir.0, id: "s1", options: &["--tools", "Bash|WebFetch|Agent"] };
     let printed = Command::new(KIN).args(["hook", "--key", "k", "--settings"]).args(hooks.options).output().unwrap();
     let settings: Value = serde_json::from_slice(&printed.stdout).unwrap();
-    has(settings["hooks"]["PreToolUse"][0]["hooks"][0]["args"].to_string(), &[r#""--tools","Bash|WebFetch|Agent""#]);
+    has(settings["hooks"]["PreToolUse"][0]["hooks"][0]["args"].to_string(), &[r#""--tools=Bash|WebFetch|Agent""#]);
     hooks.prompt("look around");
     for (id, tool) in [("t1", "WebFetch"), ("t2", "Agent")] {
         let call = json!({ "tool_name": tool, "tool_use_id": id, "tool_input": { "prompt": tool }, "tool_response": "seen" });

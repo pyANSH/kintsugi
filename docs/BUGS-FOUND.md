@@ -262,6 +262,12 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
 - **A command that was to be held back could run.** The hook made a file, so that the rest of the message waits too. If
   it could not make that file, it reported a broken journal and let the command go. Now the command is held back in any
   case. [`a_call_is_held_back_even_if_that_cannot_be_noted`]
+- **A key that begins with a dash blocked the whole session.** `kin hook --key=-x --settings` printed settings with
+  which the hook could not start, and Claude Code takes that for a no to every prompt and call. The value is now joined
+  to its option. A key that no job can have is refused at once. [`a_key_that_looks_like_an_option_works`]
+- **A job with the key `job 2, lane 1` was taken for a part of job 2.** Actions side by side go to runs with such keys.
+  The first one in job 2 took the other job from its session, for a year. Such a key is now refused.
+  [`a_job_cannot_have_the_key_of_a_lane`]
 - **Messages stayed invisible after going back in time.** The page remembered the highest message it had shown and drew
   only newer ones, but after a jump back the numbers are lower. A jump now clears that memory. There is no test for this
   one.

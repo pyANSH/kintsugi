@@ -435,6 +435,12 @@ fn lane_key(job: RunId, n: usize) -> String {
     format!("job {job}, lane {}", n + 1)
 }
 
+/// Whether [`lane_key`] may make this key, now or later. A job with it would be taken for a lane of another one.
+pub(super) fn is_lane_key(key: &str) -> bool {
+    let parts = key.strip_prefix("job ").and_then(|rest| rest.split_once(", lane "));
+    parts.is_some_and(|(job, n)| job.parse::<RunId>().is_ok() && n.parse::<usize>().is_ok())
+}
+
 /// The reason why `call` must not run yet, if there is one.
 ///
 /// A session that died may have done already what this one is about to do. If that very call succeeded or was in
