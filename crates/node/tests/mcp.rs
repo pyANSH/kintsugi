@@ -879,19 +879,19 @@ fn subagents_side_by_side_lose_nothing() {
     let mut holder = Session::start(&dir.0);
     has(holder.call("jobs", json!({})).unwrap(), &["No open jobs"]);
     hooks.prompt("many at once");
-    let (barrier, hooks) = (std::sync::Barrier::new(6), &hooks);
-    std::thread::scope(|scope| {
-        for agent in 0..6 {
-            let barrier = &barrier;
-            scope.spawn(move || {
-                for n in 0..4 {
-                    barrier.wait();
+    for n in 0..4 {
+        std::thread::scope(|scope| {
+            for agent in 0..6 {
+                let hooks = &hooks;
+                scope.spawn(move || {
                     hooks.run(&format!("t{agent}-{n}"), &format!("send {agent}-{n}"), "ok");
-                }
-                hooks.before(&format!("last-{agent}"), &format!("send last-{agent}"));
-            });
-        }
-    });
+                    if n == 3 {
+                        hooks.before(&format!("last-{agent}"), &format!("send last-{agent}"));
+                    }
+                });
+            }
+        });
+    }
     let next = Hooks { dir: &dir.0, id: "s2", options: &[] };
     let recap = context(&next.send("SessionStart", json!({ "source": "startup" })));
     let (finished, doubt) = recap.split_once("IN DOUBT").unwrap();

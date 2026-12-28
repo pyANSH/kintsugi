@@ -16,8 +16,10 @@ use reqwest::{redirect::Policy, StatusCode};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
+use std::future::Future;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::process::{Child, Command as Process, Output, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -331,27 +333,42 @@ impl Listener {
         Listener { http: http.await.unwrap(), peer: peer.await.unwrap() }
     }
 
-    /// Takes one request and gives this answer to it. Returns the request.
+    /// Takes one request and gives this answer to it. Returns the request. One that breaks off does not count.
     async fn hears(&self, status: &str, body: &str) -> String {
-        let (mut stream, _) = self.http.accept().await.unwrap();
-        let (mut text, mut piece) = (Vec::new(), [0; 4096]);
-        loop {
-            let read = stream.read(&mut piece).await.unwrap();
-            text.extend(&piece[..read]);
-            let text = String::from_utf8_lossy(&text);
-            let Some((head, body)) = text.split_once("\r\n\r\n") else {
-                continue;
-            };
-            let length =
-                head.lines().find_map(|l| l.strip_prefix("content-length: ")).map_or(0, |n| n.parse().unwrap());
-            if body.len() >= length {
-                break;
-            }
-        }
         let length = body.len();
         let answer = format!("HTTP/1.1 {status}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}");
-        stream.write_all(answer.as_bytes()).await.unwrap();
-        String::from_utf8(text).unwrap()
+        loop {
+            let (mut stream, _) = self.http.accept().await.unwrap();
+            let Some(request) = whole_request(&mut stream).await else { continue };
+            if stream.write_all(answer.as_bytes()).await.is_ok() {
+                return request;
+            }
+        }
+    }
+
+    /// Gives this answer to every request until `done` is through. Returns the requests and what came of `done`.
+    async fn hears_until<T>(&self, done: impl Future<Output = T>, status: &str, body: &str) -> (Vec<String>, T) {
+        let (mut heard, mut done) = (Vec::new(), pin!(done));
+        loop {
+            tokio::select! {
+                request = self.hears(status, body) => heard.push(request),
+                came = &mut done => return (heard, came),
+            }
+        }
+    }
+}
+
+async fn whole_request(stream: &mut TcpStream) -> Option<String> {
+    let (mut text, mut piece) = (Vec::new(), [0; 4096]);
+    loop {
+        let read = stream.read(&mut piece).await.ok().filter(|read| *read > 0)?;
+        text.extend(&piece[..read]);
+        let text = String::from_utf8_lossy(&text);
+        let Some((head, body)) = text.split_once("\r\n\r\n") else { continue };
+        let length = head.lines().find_map(|l| l.strip_prefix("content-length: ")).map_or(0, |n| n.parse().unwrap());
+        if body.len() >= length {
+            return Some(text.into_owned());
+        }
     }
 }
 
@@ -377,28 +394,31 @@ async fn whoever_listens_for_a_dead_node_is_not_given_the_token() {
 
     // It says yes to whatever comes. That does not count, and the request goes to the new leader.
     let yes = serde_json::to_string(&Reply::Submitted { run: 77, existing: false }).unwrap();
-    let submit = async { client.submit("after", "refund", "{}", 1).await.unwrap() };
-    let (heard, (second, existing)) = tokio::join!(listener.hears("200 OK", &yes), submit);
-    assert!(heard.starts_with("POST /v1/call") && heard.contains("after"), "{heard}");
-    assert_eq!((second, existing), (run + 1, false));
-    assert!(!heard.contains(&nodes.token), "{heard}");
+    let submit = client.submit("after", "refund", "{}", 1);
+    let (mut heard, second) = listener.hears_until(submit, "200 OK", &yes).await;
+    assert_eq!(second.unwrap(), (run + 1, false));
+
+    // Mostly the call itself. If the client sees first that its connection is gone, it asks everybody who leads.
+    assert!(!heard.is_empty() && heard.iter().all(|h| !h.contains(&nodes.token)), "{heard:?}");
 
     // What it heard was meant for the dead node, and opens no other one.
     let other = nodes.running.keys().next().unwrap();
     let other = &nodes.cluster.member(*other).unwrap().http;
-    assert_eq!(send_again(other, &heard).await, "HTTP/1.1 401 Unauthorized");
+    for request in &heard {
+        assert_eq!(send_again(other, request).await, "HTTP/1.1 401 Unauthorized");
+    }
 
     // Nor may it send us away: with a plain refusal, a call to the cluster would end here.
     let status = client.status(old, Duration::from_secs(5));
-    let (heard, status) = tokio::join!(listener.hears("401 Unauthorized", "{}"), status);
-    assert!(!heard.contains(&nodes.token) && status.is_err(), "{heard}");
+    let (more, status) = listener.hears_until(status, "401 Unauthorized", "{}").await;
+    assert!(more.iter().all(|h| !h.contains(&nodes.token)) && matches!(status, Err(Error::Refused(_))), "{more:?}");
     client.stats().await.unwrap();
 
     // Once the node is back, a request that it never got still counts: as it is, and once.
-    let mut heard = Vec::new();
-    for _ in 0..2 {
+    heard.clear();
+    while heard.len() < 2 {
         let status = client.status(old, Duration::from_secs(5));
-        heard.push(tokio::join!(listener.hears("200 OK", "{}"), status).0);
+        heard.extend(listener.hears_until(status, "200 OK", "{}").await.0);
     }
     drop(listener);
     nodes.run(old, &["--snapshot-every=20"]);
@@ -424,15 +444,8 @@ async fn a_stranger_who_turns_us_away_does_not_speak_for_the_cluster() {
     nodes.kill(1);
     nodes.kill(2);
     let mut client = nodes.client().patience(Duration::from_secs(1));
-    let turn_away = async {
-        loop {
-            listener.hears("401 Unauthorized", "{}").await;
-        }
-    };
-    tokio::select! {
-        answer = client.stats() => assert!(matches!(answer, Err(Error::Unavailable(_))), "{answer:?}"),
-        () = turn_away => {}
-    }
+    let (_, answer) = listener.hears_until(client.stats(), "401 Unauthorized", "{}").await;
+    assert!(matches!(answer, Err(Error::Unavailable(_))), "{answer:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
