@@ -314,6 +314,15 @@ minutes on 8 threads went through 896,388 universes, 6,120 hours of simulated ti
   `jobs/results`, and the journal names it. If `jobs` was new too, its name in the folder of the cluster got no fsync.
   The check for a forgotten fsync found it: in a debug build `kin mcp` panicked. We have not seen a file get lost.
   [`a_long_result_is_durable_with_the_folders_above_it`]
+- **A session did four finished commands again, in one line.** The guard compared whole calls only. In a measurement
+  with Haiku 5.5, the new session had been told that lines 1 to 4 were finished. It wrote them once more, as
+  `./append line-1 && ./append line-2 && ..`, and no such call was in the journal. Now the hook takes a command apart
+  and compares the pieces. To test the guard alone, we cut out of the prompt what the earlier session had done: with
+  the old guard 11 of 12 sessions wrote lines twice, with the new one none of 28. `tests/e2e-claude.sh blind` does this
+  again. [`a_repetition_in_other_words_is_held_back_too`, `a_command_is_known_again_in_other_words`]
+- **A session gave up although the command was allowed.** It might only call `./append`. It tried that with an `echo`
+  behind it and by its full path, both were refused, and it ended as blocked without a try of the plain command.
+  `kin run` now tells each session the rules from `--allowedTools`. [`a_session_is_told_what_it_may_call`]
 - **Messages stayed invisible after going back in time.** The page remembered the highest message it had shown and drew
   only newer ones, but after a jump back the numbers are lower. A jump now clears that memory. There is no test for this
   one.

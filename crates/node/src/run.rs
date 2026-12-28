@@ -376,13 +376,23 @@ async fn pass_on(mut complaints: ChildStderr) {
     }
 }
 
-/// `recap`: what earlier sessions did, if there were any.
-fn prompt(key: &str, goal: &str, recap: Option<&str>) -> String {
+/// `rules`: what the session may call without asking. `recap`: what earlier sessions did, if there were any.
+fn prompt(key: &str, goal: &str, rules: &[String], recap: Option<&str>) -> String {
+    let allowed = if rules.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " Allowed are calls that fit {}. Send such a command alone, and as the rule has it: another path to the program, or \
+             an `echo` behind it, needs approval again.",
+            rules.join(" or ")
+        )
+    };
     let mut text = format!(
         "{goal}\n\n---\nThis is the unattended job `{key}`: nobody reads along or answers questions. Your commands, file \
          changes and MCP calls are journalled by themselves. If the goal wants a person's approval, or the job has to wait, \
          call job_wait. But if Claude Code refuses a call because it requires approval, neither job_wait nor anybody can \
-         give you that permission while you run: if you cannot do without it, end with JOB BLOCKED: and that call. {} If it cannot be reached, end with JOB FAILED: and the reason.",
+         give you that permission while you run.{allowed} If you cannot do without a call that is refused, end with JOB \
+         BLOCKED: and that call. {} If it cannot be reached, end with JOB FAILED: and the reason.",
         hook::CLOSING
     );
     if let Some(recap) = recap {
@@ -393,6 +403,23 @@ fn prompt(key: &str, goal: &str, recap: Option<&str>) -> String {
         text.push_str(recap.trim_end());
     }
     text
+}
+
+/// The rules in these options for `claude` that allow calls. There may be more in its settings.
+fn rules(options: &[OsString]) -> Vec<String> {
+    const NAMES: [&str; 2] = ["--allowedTools", "--allowed-tools"];
+    let mut rules = Vec::new();
+    let mut is_rule = false;
+    for option in options.iter().filter_map(|option| option.to_str()) {
+        if option.starts_with('-') {
+            is_rule = NAMES.contains(&option);
+            let value = option.split_once('=').filter(|(name, _)| NAMES.contains(name));
+            rules.extend(value.map(|(_, value)| format!("`{value}`")));
+        } else if is_rule {
+            rules.push(format!("`{option}`"));
+        }
+    }
+    rules
 }
 
 /// The options for `claude` without `--settings`, and the settings with `ours` in them. Only the last `--settings`
@@ -535,6 +562,7 @@ impl Session {
             adopted => adopted?,
         };
         files.assign(job)?;
+        let text = prompt(&args.key, goal, &rules(&options), recap.as_deref());
         let mut command = claude(args, &settings.0);
         command
             .args(["-p", "--output-format", "stream-json", "--verbose", "--allowedTools", "mcp__kintsugi"])
@@ -549,7 +577,7 @@ impl Session {
             let complaints = tokio::spawn(pass_on(claude.stderr.take().ok_or("no messages")?));
             if let Some(mut stdin) = claude.stdin.take() {
                 // If it is gone already, its exit status tells.
-                let _ = stdin.write_all(prompt(&args.key, goal, recap.as_deref()).as_bytes()).await;
+                let _ = stdin.write_all(text.as_bytes()).await;
             }
             let mut events = BufReader::new(claude.stdout.take().ok_or("no output")?).lines();
             while let Some(line) = events.next_line().await? {
@@ -648,7 +676,7 @@ impl Session {
                     }
                     if scope.covers(tool, &part["input"]) {
                         self.shown.insert(id.to_owned());
-                        let call = Call::new(tool, id, &part["input"]);
+                        let call = Call::new(tool, id, &part["input"], &[]);
                         say(&format!("  {tool} {}", clip(&call.what.replace('\n', " "), 100)));
                     }
                 }
@@ -749,6 +777,18 @@ mod tests {
             assert_eq!(settings, json!({ "model": "haiku", "hooks": { "Stop": [0, 1], "PreToolUse": [2] } }));
         }
         assert!(with_settings(&options(&["--settings", "[]"]), ours).is_err());
+    }
+
+    #[test]
+    fn a_session_is_told_what_it_may_call() {
+        let options = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
+        let given = options(&["--model", "haiku", "--allowedTools", "Bash(./send *)", "Edit", "-c", "--allowed-tools=Read", "x"]);
+        assert_eq!(rules(&given), ["`Bash(./send *)`", "`Edit`", "`Read`"]);
+        assert!(rules(&options(&["--model", "haiku", "--disallowedTools", "Bash"])).is_empty());
+
+        let text = prompt("k", "Send it.", &rules(&given), None);
+        assert!(text.starts_with("Send it.\n") && text.contains("Allowed are calls that fit `Bash(./send *)` or `Edit` or"));
+        assert!(!prompt("k", "Send it.", &[], None).contains("Allowed"));
     }
 
     #[test]

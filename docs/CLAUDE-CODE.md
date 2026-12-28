@@ -21,10 +21,13 @@ kin run --key billing-move -- "Move the 40 customers in customers.csv to the new
 
 There is no daemon. The store appears in `~/.local/share/kintsugi` at the first use (`--data` moves it). Everything
 after the goal goes to `claude`. Nobody is there to answer questions, so permissions must be given here or in your
-settings. `acceptEdits` allows changes to files, but not commands: name those with `--allowedTools`. If Claude cannot go
-on without another permission, `kin run` ends, says which, and the job stays open. The hooks are handed to `claude` in a
-settings file of their own, together with any `--settings` of yours. None of your files is changed. That file is gone
-when `kin run` ends, with Ctrl-C too. If `kin run` was killed, the next session with hooks removes it.
+settings. `acceptEdits` allows changes to files, but not commands: name those with `--allowedTools`. The session is told
+these rules, because the same program by another path, or with an `echo` behind it, may need approval again. If Claude
+cannot go on without another permission, `kin run` ends, says which, and the job stays open.
+
+The hooks are handed to `claude` in a settings file of their own, together with any `--settings` of yours. None of your
+files is changed. That file is gone when `kin run` ends, with Ctrl-C too. If `kin run` was killed, the next session with
+hooks removes it.
 
 `kin run` starts sessions until the job is closed, and prints the result. It gives up after five restarts in a row that
 finished no step (`--max-restarts`). Claude closes the job by ending its last message with the line `JOB DONE`, or
@@ -96,18 +99,23 @@ of the job in the journal decides that, not a clock. What it had started already
 
 ## The same command again
 
-A new session may send word for word what an earlier one sent. That is either a blind repetition or exactly what is
-wanted: `git push` after new commits, or the payment once more. The command alone does not show which. So:
+A new session may send what an earlier one sent. That is either a blind repetition or exactly what is wanted: `git push`
+after new commits, or the payment once more. The command alone does not show which. So:
 
 | The call | What happens |
 |---|---|
 | succeeded in an earlier session | held back once: Claude is told so, with the old result. If it sends it again, it runs |
 | was under way when an earlier session died, or went on in the background | held back once: Claude is told to look first. If it sends it again, it runs |
+| repeats such commands in other words | held back once: Claude is told which of them are finished and which are in doubt. If it sends it again, it runs |
 | failed in an earlier session, or was made by this one | runs. This session has it in its context |
 | `Write` of the same content to the same file | runs, since that changes nothing |
 
-Only the very same call is recognised, whatever its description, its timeout or its sandbox. `./send b && cat log` is
-not `./send b`, and then the recap is the only guard.
+In other words means: in a chain or a loop, with other quotes, by another path to the program, in `bash -c`, or behind
+`sudo` or `timeout`. The hook takes a Bash command apart, without running any of it, and compares the pieces. What only
+the shell knows may be anything: `for n in 1 2 3; do ./send $n; done` may repeat `./send 2`. Commands that prepare
+something, such as `git add` and `mkdir`, are no reason to ask as long as there is more in the line. The hook does not
+look into scripts: `./send-all` is a new command, whatever it calls. A change to a file or a call of an MCP tool is
+recognised only if it is the very same.
 
 Refusing for good would break honest repetitions, and letting everything pass would leave the text above as the only
 guard. Asking once costs a request, and only when a new session really repeats something. If a message has more calls

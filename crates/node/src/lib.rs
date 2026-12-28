@@ -33,6 +33,7 @@ pub mod peer;
 pub mod proof;
 pub mod run;
 pub mod server;
+mod shell;
 pub mod storage;
 pub mod torture;
 pub mod wire;

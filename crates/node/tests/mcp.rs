@@ -791,6 +791,48 @@ fn hooks_journal_a_session_and_tell_the_next_what_happened() {
     has(denied(&second.before("u9", "send h"), true), &["taken over"]);
 }
 
+/// A real session did this: it was told that four commands are finished, and ran them again, as one.
+#[test]
+fn a_repetition_in_other_words_is_held_back_too() {
+    let dir = Folder::new();
+    let first = Hooks { dir: &dir.0, id: "s1", options: &[] };
+    first.prompt("g");
+    for n in 1..=3 {
+        first.run(&format!("t{n}"), &format!("./append line-{n}"), "");
+    }
+    first.run("t4", "for f in a b; do ./upload $f; done", "");
+    let mut failed = call("t5", "./tag v1 && ./push v1");
+    assert_eq!(first.send("PreToolUse", failed.clone()), Value::Null);
+    failed["error"] = "Exit code 1".into();
+    first.send("PostToolUseFailure", failed);
+    assert_eq!(first.before("t6", "./append line-4"), Value::Null);
+
+    let second = Hooks { dir: &dir.0, id: "s2", options: &["--repeatable", "make test"] };
+    second.send("SessionStart", json!({ "source": "startup" }));
+    let held = |id: &str, command: &str| {
+        let why = denied(&second.before(id, command), false);
+        second.send("PostToolBatch", json!({ "tool_calls": [call(id, command)] }));
+        why
+    };
+    let chain = "./append line-1 && ./append 'line-2' && ./append line-9";
+    let why = held("u1", chain);
+    has(&why, &["Finished: `./append line-1`, `./append line-2`. That counts", "send it again"]);
+    assert!(!why.contains("line-9") && !why.contains("In doubt"), "{why}");
+    // It was asked once, and it has decided.
+    second.run("u2", chain, "");
+    let why = held("u3", "for n in 1 2 3 4; do ./append line-$n; done");
+    has(&why, &["Finished: `./append line-1`, `./append line-2`, `./append line-3`. That", "In doubt: `./append line-4`."]);
+    second.run("u4", "for n in 5 6; do ./append line-$n; done", "");
+    has(held("u5", "cd sub; ./tag v1"), &["In doubt: `./tag v1`"]);
+    // The loop may have had this one, and nobody can tell. But that is worth one question only.
+    has(held("u6", "./upload c"), &["Finished: `for f in a b; do ./upload $f; done`"]);
+    second.run("u7", "./upload c", "");
+    second.run("u8", "./upload d", "");
+    // New commands, and what does no harm.
+    second.run("u9", "./append line-10 && ls -la; echo \"exit=$?\"", "");
+    second.run("u10", "make test && ./other line-1", "");
+}
+
 /// A model may send several calls in one message, and means them to happen in this order.
 #[test]
 fn what_follows_a_call_that_is_held_back_waits_too() {

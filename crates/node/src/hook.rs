@@ -28,6 +28,7 @@ use crate::local::{ctrl_z, own_folder, private_dir};
 use crate::mcp::effects::{ends_of, Call, BACKGROUND, UNKNOWN};
 use crate::mcp::journal::{check_name, clip, Handle, Journal, No, Plan, MAX_GOAL};
 use crate::mcp::store::{Place, Store};
+use crate::shell::is_harmless;
 use kintsugi_core::engine::Run;
 use serde_json::{json, Value};
 use std::fs::{self, File, OpenOptions};
@@ -48,34 +49,6 @@ const HARMLESS_TOOLS: [&str; 9] =
 const OWN_TOOLS: &str = "mcp__kintsugi__";
 const JOB_OPEN: &str = "mcp__kintsugi__job_open";
 pub const JOB_WAIT: &str = "mcp__kintsugi__job_wait";
-/// Commands that may run any number of times, so they are neither journalled nor held back.
-const HARMLESS: [&str; 63] = [
-    "basename", "cat", "cd", "cmp", "cut", "date", "df", "diff", "dirname", "du", "echo", "egrep", "false", "fgrep",
-    "file", "grep", "head", "jq", "ls", "md5sum", "printf", "ps", "pwd", "readlink", "realpath", "rg", "sha256sum",
-    "sleep", "stat", "tail", "test", "[", "tr", "tree", "true", "type", "uname", "uniq", "wc", "which", "whoami",
-    "git status", "git diff", "git log", "git show", "git blame", "git rev-parse", "git ls-files", "git describe",
-    "cargo build", "cargo check", "cargo clippy", "cargo test", "cargo tree", "go build", "go test", "go vet",
-    "npm test", "npm run build", "npm run lint", "npm run test", "pytest", "tsc",
-];
-
-/// Options that make a command from the list above write a file, change something or start another program: single
-/// letters, the letters whose argument may follow at once, and the beginnings of words. `uniq` does it without an option,
-/// since its second file is the output, and `date` with a time.
-const HARMFUL: [(&str, &str, &str, &[&str]); 10] = [
-    ("git", "", "", &["--ou", "--ext-", "--textc"]),
-    ("tree", "oR", "", &["--output"]),
-    ("rg", "", "", &["--pre", "--hostname-bin"]),
-    ("date", "s", "dfrI", &["--s"]),
-    ("file", "C", "efFmP", &["--co"]),
-    ("cargo", "", "", &["--fix", "--config", "--target-dir", "--artifact-dir", "--out-dir", "--logfile"]),
-    ("go", "", "", &[
-        "-exec", "-toolexec", "-vettool", "-fix", "-ldflags", "-gccgoflags", "-o", "-trace", "-coverprofile", "-cpuprofile",
-        "-memprofile", "-blockprofile", "-mutexprofile",
-    ]),
-    ("npm", "", "", &["--fix", "--script-shell", "--node-options"]),
-    ("pytest", "p", "ckmnorW", &["--basetemp", "--junit", "--pastebin", "--log-file", "--debug"]),
-    ("tsc", "", "", &["--out", "--generate"]),
-];
 
 /// How long the store may take, and how long it is left alone after that. A cluster that has lost its leader has
 /// another after a second or two.
@@ -566,7 +539,12 @@ impl Hook<'_> {
                          handle. {CLOSING}"
                     ))
                 } else {
-                    let call = Call::new(event("tool_name"), event("tool_use_id"), &self.event["tool_input"]);
+                    let call = Call::new(
+                        event("tool_name"),
+                        event("tool_use_id"),
+                        &self.event["tool_input"],
+                        &self.args.scope.repeatable,
+                    );
                     let held = journal.before(job, &call, self.held().exists()).await?;
                     if held.is_some() {
                         // Without this file the next call may run. But this one must not, even if the disk is full.
@@ -781,65 +759,6 @@ fn context(event: &str, text: &str) -> Value {
     json!({ "hookSpecificOutput": { "hookEventName": event, "additionalContext": text } })
 }
 
-const SEPARATORS: [char; 4] = ['|', ';', '&', '\n'];
-
-/// Whether a command that starts like one of [`HARMLESS`] is not.
-fn is_harmful(part: &str) -> bool {
-    let part = part.replace(['"', '\'', '\\'], "");
-    let mut words = part.split_whitespace();
-    let program = words.next().unwrap_or_default();
-    if program == "uniq" {
-        return words.filter(|word| *word == "-" || !word.starts_with('-')).count() > 1;
-    }
-    let Some((_, letters, with_argument, options)) = HARMFUL.iter().find(|(name, ..)| *name == program) else {
-        return false;
-    };
-    words.any(|word| {
-        // `tree -ao f` is `tree -a -o f`, but `date -Is` has no `-s` in it.
-        let joined = word.strip_prefix('-').unwrap_or_default();
-        let joined = joined.split_inclusive(|c| with_argument.contains(c)).next().unwrap_or_default();
-        let is_time = program == "date" && word.len() >= 8 && word.bytes().all(|b| b.is_ascii_digit() || b == b'.');
-        // Go takes its options with one dash or two.
-        let same = |word: &str| options.iter().any(|option| word.starts_with(option));
-        joined.contains(|c| letters.contains(c)) && !joined.starts_with('-')
-            || is_time
-            || same(word)
-            || word.strip_prefix('-').is_some_and(same)
-    })
-}
-
-/// The command without this redirection. `>/dev/nullx` is another one.
-fn without(command: &str, redirection: &str) -> String {
-    let mut parts = command.split(redirection);
-    let mut rest = parts.next().unwrap_or_default().to_owned();
-    for part in parts {
-        let ends = part.chars().next().is_none_or(|c| c.is_whitespace() || SEPARATORS.contains(&c));
-        rest.push_str(if ends { " " } else { redirection });
-        rest.push_str(part);
-    }
-    rest
-}
-
-/// Whether a shell command changes nothing, or nothing that matters when it runs again. A command that this does not
-/// understand is not harmless. It splits at every separator, even at those in quotes: then a word is taken for a
-/// command that is none, which can only make a harmless command look like another.
-fn is_harmless(command: &str, repeatable: &[String]) -> bool {
-    let nowhere = ["2>&1", "2>/dev/null", ">/dev/null"];
-    let command = nowhere.iter().fold(command.to_owned(), |command, redirection| without(&command, redirection));
-    if command.contains(['>', '`']) || command.contains("$(") || command.contains("<(") {
-        return false;
-    }
-    let mut parts = command.split(SEPARATORS).map(str::trim).filter(|part| !part.is_empty()).peekable();
-    parts.peek().is_some()
-        && parts.all(|part| {
-            let begins_with = |known: &str| {
-                part.strip_prefix(known).is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
-            };
-            repeatable.iter().any(|known| begins_with(known))
-                || HARMLESS.iter().any(|known| begins_with(known)) && !is_harmful(part)
-        })
-}
-
 /// How a call came out, from `PostToolUse` or `PostToolUseFailure`.
 fn outcome(event: &Value) -> Result<String, String> {
     if let Some(error) = event["error"].as_str() {
@@ -878,86 +797,6 @@ pub fn shown(response: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_command_is_harmless_only_if_all_of_it_is() {
-        let extra = ["make test".to_owned()];
-        for command in [
-            "ls -la",
-            "cat a.txt | grep x | wc -l",
-            "cd sub && cargo test --workspace 2>&1 | tail -5",
-            "make test",
-            "git status\ngit diff",
-            "ls nowhere 2>/dev/null || true",
-            "cat f | uniq -c",
-            "git log --oneline --stat",
-            "date -d yesterday -Iseconds && date +%s",
-            "tree -L 2 --noreport",
-            "ls >/dev/null 2>&1; ls 2>/dev/null|wc -l",
-            "rg -o x",
-            "date -Is",
-            "go test -count=1 -run TestOne ./...",
-            "cargo test -p core -- --nocapture",
-            "pytest -k send -x",
-        ] {
-            assert!(is_harmless(command, &extra), "{command}");
-        }
-        for command in [
-            "",
-            ";",
-            "echo a >> log.txt",
-            "ls; rm x",
-            "ls\nrm x",
-            "cat x | sh",
-            "echo $(rm x)",
-            "echo `rm x`",
-            "diff <(rm x) y",
-            "lsof",
-            "make tests",
-            "make",
-            "git push",
-            "A=1 rm x",
-            "(rm x)",
-            "cat x & rm y",
-            "find . -delete",
-            "cargo run",
-            "git diff --output=patch.txt",
-            "git log -p --output log.txt",
-            "git show '--output=o.txt'",
-            "git diff --ext-diff",
-            "uniq f g",
-            "uniq -c f g",
-            "tree -o tree.txt .",
-            "tree -ao tree.txt",
-            "rg --pre ./send x .",
-            "date -s 2020-01-01",
-            "date --set=2020-01-01",
-            "cargo clippy --fix",
-            "echo a >/dev/nullx",
-            "echo a 2>/dev/null/../x",
-            "echo a 2>&1x",
-            "uniq - out.txt",
-            "cat a | uniq - out.txt",
-            "tree -aR -L 1",
-            "date -Rus 12:00",
-            "date 010100002020",
-            "file -bC -m magic",
-            "git log --ext-d -p",
-            "cargo test --config target.x.runner=./send",
-            "cargo test '--config=target.x.runner=\"./send\"'",
-            "go test -exec ./send ./...",
-            "go test --exec=./send ./...",
-            "go build -toolexec ./send",
-            "go vet -vettool=./send",
-            "go build -o /usr/bin/x .",
-            "npm test --script-shell=./send",
-            "pytest --basetemp=out",
-            "pytest -xp send",
-            "tsc --outDir out",
-        ] {
-            assert!(!is_harmless(command, &extra), "{command}");
-        }
-    }
 
     #[test]
     fn the_hooks_cover_what_their_matcher_does() {

@@ -15,6 +15,7 @@ use super::journal::{
     again, clip, down, either, open_step, refused, unexpected, wait_over, Handle, Journal, No, Taken,
 };
 use crate::crc::crc32c;
+use crate::shell::{self, Part};
 use kintsugi_core::engine::{Command, Millis, Reply, Run, RunId, RunStatus, StepKind, StepRecord, StepState};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -73,11 +74,15 @@ pub struct Call {
     pub what: String,
     why: String,
     crc: u32,
+    /// What a shell command is made of. Those that change nothing are left out.
+    parts: Vec<Part>,
 }
 
 impl Call {
-    pub fn new(tool: &str, id: &str, input: &Value) -> Call {
+    /// `repeatable`: commands that the person called harmless.
+    pub fn new(tool: &str, id: &str, input: &Value, repeatable: &[String]) -> Call {
         let text = |name: &str| input[name].as_str().map(str::to_owned);
+        let command = text("command").filter(|_| tool == "Bash").unwrap_or_default();
         let what = match tool {
             "Bash" | "PowerShell" => text("command"),
             "Write" | "Edit" => text("file_path"),
@@ -98,6 +103,7 @@ impl Call {
             what: clip(what.as_deref().unwrap_or(&identity.to_string()), MAX_WHAT),
             why: clip(input["description"].as_str().filter(|_| is_shell).unwrap_or_default(), MAX_WHY),
             crc: crc32c(0, identity.to_string().as_bytes()),
+            parts: shell::parts(&command, repeatable).into_iter().filter(Part::has_effect).collect(),
         }
     }
 
@@ -452,10 +458,13 @@ fn hold_back<'a>(call: &Call, by: &str, runs: impl Iterator<Item = &'a Run>) -> 
     if call.tool == "Write" {
         return None;
     }
+    let of_tool = |step: &&StepRecord| step.name == call.tool;
+    let mut steps: Vec<(&StepRecord, Effect)> =
+        runs.flat_map(|run| &run.journal).filter(of_tool).filter_map(|step| Some((step, Effect::of(step)?))).collect();
+    steps.sort_by_key(|(step, _)| step.started_at);
     let mut finished = None;
     let mut unknown = None;
-    for step in runs.flat_map(|run| &run.journal) {
-        let Some(effect) = Effect::of(step).filter(|e| call.is(step, e)) else { continue };
+    for (step, effect) in steps.iter().filter(|(step, effect)| call.is(step, effect)) {
         if effect.by == by {
             return None;
         }
@@ -476,12 +485,80 @@ fn hold_back<'a>(call: &Call, by: &str, runs: impl Iterator<Item = &'a Run>) -> 
              changed. If it did not happen, send it again and it will run."
         ));
     }
-    let result = result(finished?);
-    Some(format!(
-        "Held back once: this very call succeeded already in an earlier session of this job.{result} It \
-         counts for the goal, so go on with what comes after it. Only if the goal needs it one more time, as with a \
-         test or a deployment, send it again and it will run."
-    ))
+    if let Some(finished) = finished {
+        let result = result(finished);
+        return Some(format!(
+            "Held back once: this very call succeeded already in an earlier session of this job.{result} It \
+             counts for the goal, so go on with what comes after it. Only if the goal needs it one more time, as with a \
+             test or a deployment, send it again and it will run."
+        ));
+    }
+    in_other_words(call, by, &steps)
+}
+
+/// The same for a command that is new as a whole, but not in all of its parts: a chain or a loop of what was done one by
+/// one, or the other way round. `steps` are those of the same tool, oldest first.
+fn in_other_words(call: &Call, by: &str, steps: &[(&StepRecord, Effect)]) -> Option<String> {
+    let (own, earlier): (Vec<_>, Vec<_>) = steps.iter().partition(|(_, effect)| effect.by == by);
+    if call.parts.is_empty() || earlier.is_empty() {
+        return None;
+    }
+    // This session ran them, or was asked about them.
+    let own: Vec<Part> = own.iter().flat_map(|(_, effect)| shell::parts(&effect.what, &[])).collect();
+    let new: Vec<&Part> = call.parts.iter().filter(|part| !own.iter().any(|known| part.is_same(known))).collect();
+    // What the earlier sessions did, whether that succeeded, and how to say it.
+    let mut found: Vec<(Part, bool, String)> = Vec::new();
+    for (step, effect) in earlier {
+        let parts = shell::parts(&effect.what, &[]);
+        let is_done = match &step.state {
+            StepState::Done(Ok(_)) => true,
+            StepState::Done(Err(why)) if why == HELD => continue,
+            // Of a chain that failed, the first parts may have succeeded.
+            StepState::Done(result) if !is_unknown(result) => {
+                if parts.iter().filter(|part| part.has_effect()).count() < 2 {
+                    continue;
+                }
+                false
+            }
+            _ => false,
+        };
+        for part in parts {
+            // A loop may stand for anything, so one question about it is enough.
+            let is_known = part.is_open() && own.iter().any(|own| own.is_like(&part));
+            if is_known || !new.iter().any(|new| new.is_like(&part)) {
+                continue;
+            }
+            // Only the whole says what a loop was about.
+            let text = format!("`{}`", clip(if part.is_open() { &effect.what } else { &part.text }, 200));
+            found.retain(|(known, ..)| !known.is_same(&part));
+            found.push((part, is_done, text));
+        }
+    }
+    let list = |wanted: bool| {
+        let texts: Vec<&str> = found.iter().filter(|(_, is_done, _)| *is_done == wanted).map(|(.., text)| &**text).collect();
+        let more = texts.len().saturating_sub(10);
+        let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+        (!texts.is_empty()).then(|| texts.into_iter().take(10).collect::<Vec<_>>().join(", ") + &more)
+    };
+    let (finished, unknown) = (list(true), list(false));
+    if finished.is_none() && unknown.is_none() {
+        return None;
+    }
+    let mut said = String::from("Held back once: this seems to repeat what an earlier session of this job did.");
+    if let Some(finished) = finished {
+        let _ = write!(
+            said,
+            "\nFinished: {finished}. That counts for the goal, so leave it out and go on with what comes after it."
+        );
+    }
+    if let Some(unknown) = unknown {
+        let _ = write!(
+            said,
+            "\nIn doubt: {unknown}. Nobody recorded how it ended, or it failed halfway. So look first at what it would have \
+             changed."
+        );
+    }
+    Some(said + "\nIf the goal needs all of this call, send it again and it will run.")
 }
 
 /// What the person asked for after the job had begun.

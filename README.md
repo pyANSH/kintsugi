@@ -26,8 +26,8 @@ Claude Code has an answer of its own: `claude --continue` opens the old conversa
 measurements](docs/CLAUDE-CODE.md#measured) it also did every step exactly once after a crash, and mostly cost less than
 Kintsugi. If you are there to type it, it is often enough. Kintsugi adds this: if a session dies, `kin run` starts the
 next one without you, and with `--wait` it also goes on after a usage limit. If Claude sends a command again that may
-have run already, the command is held back once, whatever the model remembers. Only one session at a time works on a
-job. Any new session can go on with it, in a cluster also from another machine.
+have run already, alone or as a part of a longer one, it is held back once, whatever the model remembers. Only one
+session at a time works on a job. Any new session can go on with it, in a cluster also from another machine.
 
 ## Try it
 
@@ -137,7 +137,7 @@ sequenceDiagram
 | Promise | Condition and cost |
 |---|---|
 | What was acknowledged is not lost | As long as a majority of the disks survive. The local folder has one disk |
-| A finished step is never executed again | It has to be a step in the journal. Claude can send the same command again: `kin run` holds it back once and shows the old result, and lets it pass if Claude insists |
+| A finished step is never executed again | It has to be a step in the journal. Claude can send the same command again: `kin run` holds it back once, says what is finished, and lets it pass if Claude insists |
 | A step with a key takes effect exactly once | The service must recognise the key. We promise "exactly once" for no other service |
 | A step without a key takes effect at most once | It may have to wait for an answer: from the service, from Claude, or from you. A wrong answer means a step lost or done twice |
 | A model answer in the journal is not paid for again | If the crash comes between the answer and the journal, it is asked and paid for again |
