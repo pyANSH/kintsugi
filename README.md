@@ -39,8 +39,8 @@ git clone https://github.com/pyANSH/kintsugi && cd kintsugi
 
 ### 1. The page in the browser
 
-This also needs [Node.js](https://nodejs.org), without any packages. Then open `web/dist/kintsugi.html`, a single file
-that needs no server.
+This also needs [Node.js](https://nodejs.org), but no packages. Build the page and open `web/dist/kintsugi.html`, a
+single file that needs no server.
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -85,11 +85,11 @@ kin run --key ten-mails -- "Run ./send mail-N once for each N from 1 to 10, one 
 ```
 
 Stop it in the middle with Ctrl-C and give the last command again. The new session is told which mails are done, and to
-look into `sent.txt` if one was under way. For a real crash, run `kill -9 -- "-$(pgrep -f 'key ten-mails')"` in a second
-terminal. It kills `kin` and its Claude together, as a power cut does. The last command then waits up to a minute, to be
-sure that the old session is gone. If you kill only `kin run`, its Claude lives on and finishes the job, and the last
-command waits for that and prints the result. At a usage limit `kin run` stops and says when to go on. With `--wait` it
-goes on by itself.
+look for the effect of one that was under way, here in `sent.txt`. For a real crash, delete `sent.txt` and start a new
+job by changing the key to `ten-more`, since a finished job only prints its result again. In the middle, run
+`kill -9 -- "-$(pgrep -f 'key ten-more')"` in a second terminal. It kills `kin` and its Claude together, as a power cut
+does. The same command then waits up to a minute, to be sure that the old session is gone, and goes on. At a usage limit
+`kin run` stops and says when to go on. With `--wait` it goes on by itself.
 
 For a job in a chat, give every session of Claude Code the tools of the journal:
 
@@ -97,7 +97,7 @@ For a job in a chat, give every session of Claude Code the tools of the journal:
 claude mcp add --scope user kintsugi -- kin mcp
 ```
 
-Then ask for "a durable job with the key ten-mails-2", and after a crash say "continue the job ten-mails-2" in a new
+Then end a request with "as a durable job with the key chat-1", and after a crash say "continue the job chat-1" in a new
 session. [docs/CLAUDE-CODE.md](docs/CLAUDE-CODE.md) has the details: approvals, permissions, costs and limits.
 
 ## How it works
@@ -130,7 +130,7 @@ sequenceDiagram
   refuses the old worker from then on. A real mail service would need a function for that. Without one, a person
   decides. With Claude Code, the next session is told to look, for example into the outbox.
 - **Raft.** In a cluster the journal is a replicated log, usually on 3, 5 or 7 nodes. An entry counts when a majority
-  has it on disk. Claude Code uses a journal in one local folder instead, unless you give it a cluster with `--home`.
+  has it on disk. Claude Code uses a journal in `~/.local/share/kintsugi`, or in a cluster that `--home` names.
 
 ## What it promises, and what that costs
 
