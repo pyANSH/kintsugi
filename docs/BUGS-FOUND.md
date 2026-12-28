@@ -317,9 +317,11 @@ minutes on 10 threads went through 1,124,561 universes, 8,687 hours of simulated
 - **A session did four finished commands again, in one line.** The guard compared whole calls only. In a measurement
   with Haiku 5.5, the new session had been told that lines 1 to 4 were finished. It wrote them once more, as
   `./append line-1 && ./append line-2 && ..`, and no such call was in the journal. Now the hook takes a command apart
-  and compares the pieces. To test the guard alone, we cut out of the prompt what the earlier session had done: with
-  the old guard 11 of 12 sessions wrote lines twice, with the new one none of 28. `tests/e2e-claude.sh blind` does this
-  again. [`a_repetition_in_other_words_is_held_back_too`, `a_command_is_known_again_in_other_words`]
+  and compares the pieces. To test the guard alone, we cut out of the prompt what the earlier session had done. With
+  the old guard 11 of 12 sessions wrote lines twice, with the new one 1 of 58: Claude was told that the command had
+  succeeded, and sent it again all the same. The text now says that it would happen a second time, and none of the next
+  54 sessions did that. `tests/e2e-claude.sh blind` repeats this. [`a_repetition_in_other_words_is_held_back_too`,
+  `a_command_is_known_again_in_other_words`]
 - **A job under two keys was done twice.** With the tools, a session made up a key of its own and crashed. The next one
   had the right key, so it started a new job, and read of the other one only in the answer. When we repeated that, 5 of
   12 sessions wrote lines twice, and 7 noticed it and stopped. Now the first `job_open` with a new key starts nothing if
@@ -459,8 +461,7 @@ and for the tests of the core and the simulator.
   Then the candidate is refused in the real vote. Or a node grants a real vote to such a candidate. The answer carries
   the newer term, and the vote is kept for that term like any other.
 
-Before this list there was another one of 33 faults, of which the hunt found 24. It was not kept, so nobody could repeat
-it. When we wrote the new one, nobody saw six more of its faults. All six have a test now:
+When we wrote this list, nobody saw six more of its faults. All six have a test now:
 `an_answer_to_an_old_term_does_not_count`, `what_cannot_be_true_changes_nothing` (four of them) and
 `an_at_most_once_step_is_settled_before_it_runs_again`.
 

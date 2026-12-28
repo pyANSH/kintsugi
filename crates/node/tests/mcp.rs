@@ -797,7 +797,7 @@ fn hooks_journal_a_session_and_tell_the_next_what_happened() {
     ]);
 
     // What may be a blind repetition is asked about, once.
-    has(denied(&second.before("u1", "send b"), false), &["succeeded already", "sent, id 7", "send it again"]);
+    has(denied(&second.before("u1", "send b"), false), &["succeeded already", "sent, id 7", "a second time"]);
     second.send("PostToolBatch", json!({ "tool_calls": [call("u1", "send b")] }));
     second.run("u2", "send b", "sent, id 8");
     has(denied(&second.before("u3", "send e"), false), &["was under way", "Look first"]);
@@ -850,7 +850,7 @@ fn a_repetition_in_other_words_is_held_back_too() {
     };
     let chain = "./append line-1 && ./append 'line-2' && ./append line-9";
     let why = held("u1", chain);
-    has(&why, &["Finished: `./append line-1`, `./append line-2`. That counts", "send it again"]);
+    has(&why, &["Finished: `./append line-1`, `./append line-2`. That is done", "a second time"]);
     assert!(!why.contains("line-9") && !why.contains("In doubt"), "{why}");
     // It was asked once, and it has decided.
     second.run("u2", chain, "");

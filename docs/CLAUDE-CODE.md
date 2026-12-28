@@ -160,8 +160,8 @@ To stop Claude Code from asking about each call, allow `mcp__kintsugi` in `/perm
 
 And after a crash, in a new session: *continue the job billing-move*. If you forgot the key: *which jobs are open?* If
 the key names a job of another folder with another goal, `job_open` says so and does not take it. If the key is new, but
-another session left a job open in this folder, the first `job_open` starts nothing. It names that job, in case it is the
-work that Claude was given, and the second call starts the new one.
+another session left a job open in this folder, the first `job_open` starts nothing. It names that job, in case it is
+the work that Claude was given, and the second call starts the new one.
 
 Claude calls `job_open`, then `step_begin`, acts, and calls `step_end`. With `next` in `step_end` it begins the next
 step in the same call, which saves a request. For each step it says what may be done after a crash:
@@ -227,51 +227,59 @@ Plain Claude Code is enough when
 
 ## Measured
 
-`tests/e2e-claude.sh` runs real Claude Code on the subscription. *Tiny* is a job of eight steps that each append a line to a
-file. *Heavy* has four steps, each with a report of 15 KB to read before it appends a line. Each job runs once undisturbed and
-is killed with `kill -9`, `claude` and `kin` together, at three moments: after a step was finished, in the middle of a command
-before its effect, and right after its effect but before its end.
+`tests/e2e-claude.sh` runs real Claude Code on the subscription. *Tiny* is a job of eight steps that each append a line
+to a file. *Heavy* has four steps, each with a report of 15 KB to read before it appends a line. Each job runs once
+undisturbed and is killed with `kill -9`, `claude` and `kin` together, at three moments: after a step was finished, in
+the middle of a command before its effect, and right after its effect but before its end.
 
-Haiku 5.5 with Claude Code 2.1.355 in December 2026. *Price* weighs all tokens as the API does and counts them in
-thousands of fresh input tokens: output 5, cache write 2, cache read 0.1. A range is over three
-runs for `kin mcp` and `kin run`, and over two for the others.
+Haiku 5.5 with Claude Code 2.1.355 in December 2026, without a personal `CLAUDE.md`. *Price* weighs all tokens as the
+API does and counts them in thousands of fresh input tokens: output 5, cache write 2, cache read 0.1. A range is over
+six runs for `kin mcp` and `kin run`, and over two for the others.
 
 | Tiny | no crash: requests | input tokens | price | after a crash: requests | price | lines after a crash |
 |---|---|---|---|---|---|---|
-| `claude`, then the same prompt | 9 | 321k | 56 | 8 to 9 | 49 to 57 | 4 or 5 of 8 **twice**, every time |
-| `claude`, then `claude --continue` | the same | | | 5 to 7 | 24 to 38 | each once |
-| `kin mcp` | 21 | 830k to 838k | 135 to 137 | 15 to 19 | 102 to 146 | each once |
-| `kin run` | 9 to 10 | 318k to 354k | 56 to 61 | 2 to 17 | 22 to 122 | each once |
+| `claude`, then the same prompt | 9 | 307k | 51 to 52 | 9 | 47 to 48 | 4 or 5 of 8 **twice**, every time |
+| `claude`, then `claude --continue` | the same | | | 6 to 7 | 26 to 32 | each once |
+| `kin mcp` | 20 to 22 | 758k to 850k | 118 to 132 | 12 to 21 | 82 to 151 | each once |
+| `kin run` | 9 | 304k to 305k | 47 | 4 to 12 | 31 to 68 | each once |
 
 | Heavy | no crash: requests | input tokens | price | after a crash: requests | price | lines after a crash |
 |---|---|---|---|---|---|---|
-| `claude`, then the same prompt | 9 | 452k to 453k | 126 to 127 | 9 | 120 to 121 | 2 or 3 of 4 **twice**, every time |
-| `claude`, then `claude --continue` | the same | | | 5 to 7 | 53 to 78 | each once |
-| `kin mcp` | 16 to 18 | 832k to 975k | 185 to 210 | 10 to 19 | 94 to 210 | each once |
-| `kin run` | 9 | 450k to 451k | 126 to 128 | 6 to 10 | 64 to 167 | each once |
+| `claude`, then the same prompt | 9 | 434k to 435k | 114 to 116 | 6 to 9 | 102 to 116 | 2 or 3 of 4 **twice**, every time |
+| `claude`, then `claude --continue` | the same | | | 5 to 7 | 50 to 73 | each once |
+| `kin mcp` | 12 to 18 | 614k to 941k | 150 to 186 | 10 to 17 | 91 to 173 | each once |
+| `kin run` | 6 to 9 | 293k to 435k | 100 to 115 | 5 to 14 | 59 to 172 | each once |
 
 What this says:
 
+- All 96 jobs of `kin mcp` and `kin run` ended with each line exactly once, and closed. In one of them the script came
+  too late to kill the session.
 - Without a crash the hooks cost no request, and no more than runs differ by themselves. The exception is a session of
   `kin run` that ends without `JOB DONE`: it is asked once.
 - The tools cost a lot when steps are tiny: more than twice the price, although `next` saves requests. In the heavy job
   it is about one and a half times the price. `next` helps less there, since the model must read before it knows the
   next step.
-- Resuming is not cheap for jobs this small. A new session has no conversation, looks around first, and may pay more than a
-  start from nothing. It pays off when finished steps were expensive, or must not happen twice.
+- Resuming is not cheap for jobs this small. A new session has no conversation, looks around first, and may pay more
+  than a start from nothing. It pays off when finished steps were expensive, or must not happen twice.
 - `claude --continue` did well every time, and mostly cost the least.
 
-Earlier runs had two kinds of failure, and both led to changes:
+**The guard alone.** A new session is told what is finished, and that is mostly enough. `tests/e2e-claude.sh blind` cuts
+this out of the prompt, so Claude begins again with the first line, and only the hooks can stop it. All 54 such jobs
+ended with each line once: 107 finished commands were held back, and Claude sent none of them again. Before that, the
+hook only said that the command had succeeded and how to send it again. Then one session of 58 did so, and a line was
+there twice. Now the text says that it would happen a second time.
 
-- After a crash Claude sent two commands in one message. The first was held back, the second ran, and the order was wrong.
-  Claude saw it and asked for a person. Now whatever follows a call that is held back waits too.
-- With the tools, a session made up a key of its own, so the next one did not find its job. This happened twice. Once
-  three lines were done again; once the session noticed the other job and stopped. Now `job_open` names the other open
-  jobs when it starts a new one.
+Earlier runs had more failures, and each led to a change:
 
-All 64 jobs of `kin mcp` and `kin run` since then ended with each line exactly once. The tables leave out 16 of them, from
-two more runs of `kin run` alone. In those, *Tiny* without a crash had a price of 103 and 104 instead of 56 to 61, because
-the cache was empty at the start, and one job of *Heavy* took 13 requests after the crash.
+- After a crash Claude sent two commands in one message. The first was held back, the second ran, and the order was
+  wrong. Claude saw it and asked for a person. Now whatever follows a call that is held back waits too.
+- With the tools, a session made up a key of its own, so there were two jobs for the same work. Once three lines were
+  done again. Now `job_open` asks before it starts a second job in a folder. In the runs above that was needed four
+  times, and each time Claude went on with the right job.
+- A session was told that four commands were finished, and ran them again as one chain. No call like that was in the
+  journal, so it was not held back. Now the pieces of a command are compared.
+- Only `./append` was allowed. A session tried it with an `echo` behind it and by its full path, both were refused, and
+  it gave up. Now `kin run` tells it what is allowed.
 
 The raw output of all these runs is not in the repository. `tests/e2e-claude.sh` repeats the measurement.
 
@@ -287,12 +295,12 @@ on a disk whose `fsync` takes several milliseconds:
 | cluster of 3 on this machine | 14, 17 | 14, 21 | |
 | your own session, if no other process has the store open | 18, 27 | 18, 31 | 3, 5 |
 
-One `fsync` is most of it: the intent is on the disk before the command starts. In the last case each hook opens the store by
-itself, which takes three more. A `kin mcp` in any session of yours keeps it open and saves them.
+One `fsync` is most of it: the intent is on the disk before the command starts. In the last case each hook opens the
+store by itself, which takes three more. A `kin mcp` in any session of yours keeps it open and saves them.
 
-If the store does not answer within 2 seconds (5 in a cluster, which may be choosing a leader), the call goes on without a
-journal. You are told once, and the hook leaves the store alone for 30 seconds at a time. A broken journal never stops a
-session, but what the session does meanwhile is missing from the recap. The hook notes this in a folder that only you
+If the store does not answer within 2 seconds (5 in a cluster, which may be choosing a leader), the call goes on without
+a journal. You are told once, and the hook leaves the store alone for 30 seconds at a time. A broken journal never stops
+a session, but what the session does meanwhile is missing from the recap. The hook notes this in a folder that only you
 can write to, in `$XDG_RUNTIME_DIR` or in the temporary folder. If it cannot have one, it tries the store at every
 action, and tells you every time.
 
@@ -301,8 +309,8 @@ action, and tells you every time.
 - **An action in doubt is settled by a look at the real world,** and it is a model that looks. Kintsugi makes sure that
   it is asked, not that it is right.
 - **With `kin mcp` the journal has what the model puts into it.** It can act without `step_begin`, call something
-  `repeatable` that is not, or open a job under another key than the one you gave. It is asked about that only if it is in
-  the same folder as the job that it should have opened.
+  `repeatable` that is not, or open a job under another key than the one you gave. It is asked about that only if it is
+  in the same folder as the job that it should have opened.
 - The hooks see tool calls. They do not see what a command does inside, or how a command in the background ended.
 - Killing `claude` does not always end what it was running, and `kill -9` on `kin run` leaves its `claude` at work; the
   next `kin run` therefore waits until that session has ended, or for a minute after a power cut. In a cluster, a

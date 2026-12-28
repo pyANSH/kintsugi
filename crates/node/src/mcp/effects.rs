@@ -488,9 +488,9 @@ fn hold_back<'a>(call: &Call, by: &str, runs: impl Iterator<Item = &'a Run>) -> 
     if let Some(finished) = finished {
         let result = result(finished);
         return Some(format!(
-            "Held back once: this very call succeeded already in an earlier session of this job.{result} It \
-             counts for the goal, so go on with what comes after it. Only if the goal needs it one more time, as with a \
-             test or a deployment, send it again and it will run."
+            "Held back once: this very call succeeded already in an earlier session of this job.{result} It is done and \
+             counts for the goal, so go on with what comes after it. If you send it again, it happens a second time. That \
+             is right only for what the goal wants more than once, such as a test or a deployment."
         ));
     }
     in_other_words(call, by, &steps)
@@ -548,7 +548,8 @@ fn in_other_words(call: &Call, by: &str, steps: &[(&StepRecord, Effect)]) -> Opt
     if let Some(finished) = finished {
         let _ = write!(
             said,
-            "\nFinished: {finished}. That counts for the goal, so leave it out and go on with what comes after it."
+            "\nFinished: {finished}. That is done and counts for the goal, so leave it out and go on with what comes after \
+             it."
         );
     }
     if let Some(unknown) = unknown {
@@ -558,7 +559,7 @@ fn in_other_words(call: &Call, by: &str, steps: &[(&StepRecord, Effect)]) -> Opt
              changed."
         );
     }
-    Some(said + "\nIf the goal needs all of this call, send it again and it will run.")
+    Some(said + "\nIf you send all of this call again, it runs, and what is done happens a second time.")
 }
 
 /// What the person asked for after the job had begun.
